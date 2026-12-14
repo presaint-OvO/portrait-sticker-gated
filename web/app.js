@@ -73,7 +73,7 @@ async function refresh(){
     $('bar').max=s.total||1
     $('bar').value=approved
     draw()
-    if($('panel').open&&panelMode==='run'&&!busy) renderRun()
+    if(typeof panelList==='function') panelList()
   }catch(e){
     $('light').className='off'
     txt('runText','连接中断')
@@ -98,6 +98,11 @@ function draw(){
     $('empty').hidden=false
     txt('emptyTitle',historyMode?'暂无验收记录':filter==='e'?'暂无待验收表情':'暂无待验收图片')
     txt('emptyHint',historyMode?'判定后可在这里回看最近 100 条记录':filter==='e'?'每张锚点经你通过后，才会生成对应的 15 个表情。':'新图片通过初审后将自动出现。')
+    if(!historyMode&&state.panels?.length){
+      const btn=make('button','另有 '+state.panels.length+' 组可在多版复核中选图 ›','openHistory')
+      btn.onclick=()=>navigate('cases')
+      $('emptyHint').replaceChildren(btn)
+    }
     drawList()
     return
   }
@@ -141,7 +146,8 @@ async function select(id,scroll=true){
     $('original').src='/source/'+id
     $('candidate').src='/candidate/'+id
     $('download').href='/pair/'+id
-    txt('why',r.review.evidence)
+    txt('basis',r.review.verdict==='pass'?'初审通过':r.decision==='accept'?'人工选回':'人工复核')
+    txt('why',(r.review.verdict==='pass'?'':'原判断 · ')+r.review.evidence)
     $('actions').hidden=historyMode
     $('historyInfo').hidden=!historyMode
     txt('historyInfo',r.decision==='accept'?'已通过':'已退回 · '+r.reason)
@@ -165,7 +171,7 @@ function move(d){
 $('next').onclick=$('skip').onclick=()=>move(1)
 $('prev').onclick=()=>move(-1)
 document.addEventListener('keydown',e=>{
-  if(document.querySelector('dialog[open]')||e.ctrlKey||e.altKey||e.metaKey) return
+  if($('layout').hidden||document.querySelector('dialog[open]')||e.ctrlKey||e.altKey||e.metaKey) return
   if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();move(e.key==='ArrowLeft'?-1:1)}
 })
 for(const b of $('filters').children) b.onclick=()=>{filter=b.dataset.type;pageSize=80;draw()}
@@ -233,38 +239,14 @@ $('details').onclick=()=>{
   if(!r) return
   panelMode='detail'
   txt('panelTitle','评审详情 · '+r.pid)
-  $('content').innerHTML='<h3>通过依据</h3><p>'+esc(r.review.evidence)+'</p>'+
+  $('content').innerHTML='<h3>原始评审依据</h3><p>'+esc(r.review.evidence)+'</p>'+
     (r.review.inherited?'<h3>锚点已有差异</h3><p>'+esc(r.review.inherited)+'</p>':'')+
     '<h3>本版生成提示词</h3><pre>'+esc(r.prompt)+'</pre><p class="note">'+(r.origin==='cache'?'已校验的历史锚点':'本机生成')+' · 评审规范 '+esc(r.spec)+'</p>'
   $('panel').showModal()
-}
-function renderRun(){
-  const s=state, c=s.counts, root=$('content'), prev=$('panel').scrollTop
-  const line=(a,b)=>'<div class="line"><span>'+esc(a)+'</span><strong>'+esc(b)+'</strong></div>'
-  const label=r=>r.pid+' · '+s.labels[r.kind]+' · 第 '+r.rev+' 版'
-  root.innerHTML='<h3>锚点 → 人工放行 → 15 个表情 → 逐张验收</h3>'+
-    line('输入照片',s.total+' 张 · '+s.waiting+' 张等外观描述')+
-    line('待生成 / 待初审',(s.states.queued||0)+' / '+(s.states.review||0))+
-    line('锚点待验收 / 已通过',(c.a_pending||0)+' / '+(c.a_approved||0))+
-    line('表情待验收 / 已通过',(c.e_pending||0)+' / '+(c.e_approved||0))+
-    line('人工退回',s.decisions.reject||0)+
-    '<p class="note">人工退回原因仅用于修正该图和补充同阶段评审提醒。暂停后会完成当前在途任务。</p>'+
-    '<div class="line"><a href="/export.json" class="link">导出完整记录</a><button class="border" id="toggle">'+(s.paused?'继续运行':'暂停队列')+'</button></div>'+
-    '<h3>正在处理</h3>'+(s.active.length?s.active.map(r=>line(label(r),r.state==='rendering'?'生成中':'视觉评审中')).join(''):'<p class="note">当前没有在途任务</p>')+
-    (s.attention.length?'<h3>需要关注</h3>'+s.attention.map(r=>'<div class="line"><span>'+esc(label(r))+'<br><small>'+esc(r.error||'连续未通过，已保留新提示词')+'</small></span>'+
-      (['held','blocked'].includes(r.state)?'<button data-retry="'+r.id+'">继续尝试</button>':'自动重试')+'</div>').join(''):'')+
-    '<h3>最近的修复原因</h3>'+s.fixes.map(r=>'<div class="line"><div>'+esc(label(r))+'<p class="note">'+esc(r.evidence)+'</p></div></div>').join('')
-  $('toggle').onclick=()=>control(s.paused?'resume':'pause')
-  root.querySelectorAll('[data-retry]').forEach(b=>b.onclick=()=>control('retry',Number(b.dataset.retry)))
-  $('panel').scrollTop=prev
 }
 async function control(action,id){
   try{await api('/api/control',{action,id});await refresh()}
   catch(e){alert(e.message)}
 }
-$('run').onclick=()=>{
-  if(!state) return
-  panelMode='run';txt('panelTitle','管线状态');renderRun();$('panel').showModal()
-}
-refresh()
+const initialSummary=refresh()
 setInterval(refresh,5000)

@@ -18,6 +18,8 @@ import judge
 import priority
 import review_assist
 import worker
+import render
+import monitor
 from store import Store, Conflict, EMOTIONS, TEMPLATE, sha, pack, LEGACY, repair_prompt
 
 
@@ -47,7 +49,7 @@ class GateTest(unittest.TestCase):
             source_sha256=digest, description="Short hair.", possessive="their")))
 
     def generate(self):
-        def fake(qa, source, anchor, kind, prompt, folder):
+        def fake(qa, source, anchor, kind, prompt, folder, **kwargs):
             folder.mkdir(parents=True, exist_ok=True)
             img = folder / (kind + ".png")
             Image.new("RGB", (768, 768), "skyblue").save(img)
@@ -202,16 +204,186 @@ class GateTest(unittest.TestCase):
             self.assertRaises(ValueError, judge.validate, [data], {"reviews":payload})
         self.assertRaises(ValueError, judge.validate, [dict(data,human="错")], {"reviews":[v]})
 
-    def test_four_failures_cool_down_and_resume(self):
-        for i in range(4):
+    def three_versions(self, last_pass=False):
+        attempts=[]
+        for i in range(3):
             r = self.generate()
-            self.s.reviewed(r, review(r,False,f"Retain the exact short black fringe, variation {i}"), "v1","a")
-        self.assertEqual(len(desk.summary(self.s)["attention"]),1)
+            self.s.reviewed(r, review(r,last_pass and i==2,f"Retain the exact short black fringe, variation {i}"), "v1","a")
+            attempts.append(r)
         self.assertFalse(self.s.claim(True))
-        with self.s.connect() as c:
-            c.execute("UPDATE jobs SET due=unixepoch() WHERE state='held'")
-        self.assertEqual(self.s.claim(True)[0]["rev"],5)
         self.assertFalse(desk.summary(self.s)["pending"])
+        self.assertEqual(len(desk.summary(self.s)["panels"]),1)
+        return attempts
+
+    def test_panel_atomic_select_old_anchor_and_learn(self):
+        chosen,_,h=self.three_versions(True)
+        s=self.s
+        self.assertEqual(desk.summary(s)["panels"][0]["cause"],"limit")
+        self.assertRaises(Conflict,s.decide,h["id"],h["digest"],"accept")
+        self.assertRaises(Conflict,s.resolve,h["id"],chosen["id"],"bad","accept")
+        s.resolve(h["id"],chosen["id"],chosen["digest"],"accept")
+        self.assertRaises(Conflict,s.resolve,h["id"],h["id"],h["digest"],"accept")
+        self.assertEqual(desk.visible(s,chosen["id"])["decision"],"accept")
+        self.assertEqual(s.get(h["id"])["state"],"archived")
+        self.assertEqual(json.loads(s.get(chosen["id"])["verdict"])["verdict"],"fail")
+        with s.connect(False) as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM jobs WHERE parent=?",(chosen["id"],)).fetchone()[0],15)
+        self.assertEqual(bundle.bundle(s,s.home/'actual.zip',15,accepted_only=True),1)
+        self.assertEqual(s.feedback(False,["happy"]),[])
+        self.assertIn("短发",s.feedback(True,["neutral"])[0]["relaxed"])
+        with patch.object(judge,'invoke',return_value={"analysis":"不影响辨认","lesson":"小幅发色差异允许，发型变化仍拒绝"}) as call:
+            self.assertTrue(worker.learn_one(s))
+            self.assertEqual(call.call_args.args[0][0]["images"][-1],s.image(chosen))
+            self.assertFalse(worker.learn_one(s))
+        self.assertIn("发色差异",s.feedback(True,["neutral"])[0]["relaxed"])
+        self.assertIn("不影响",desk.summary(s)["learning"][0]["analysis"])
+
+    def test_redirect_updates_only_current_chain_and_resets_limit(self):
+        first,_,h=self.three_versions()
+        s=self.s
+        self.assertRaises(ValueError,s.resolve,h["id"],h["id"],h["digest"],"redirect","  ")
+        self.assertRaises(Conflict,s.resolve,h["id"],first["id"],first["digest"],"redirect","侧重点")
+        s.resolve(h["id"],h["id"],h["digest"],"redirect","头发应当贴额")
+        r=s.claim(False)[0]
+        data=worker.inputs(s,r)
+        self.assertEqual(data["human"],"头发应当贴额")
+        self.assertEqual(data["previous_verdict"]["verdict"],"fail")
+        v=dict(review(r,False,"Preserve the flat swept fringe."),issues=["human"],lesson="核对额前发型")
+        s.reviewed(r,v,"rr","repair")
+        self.assertIn("核对额前",str(s.feedback(True,["neutral"])))
+        self.assertEqual(desk.summary(s)["learning"][0]["lesson"],v["lesson"])
+        for i in range(4,7):
+            r=self.generate()
+            self.assertEqual(r["rev"],i)
+            if i==4:self.assertIn("flat swept fringe",r["prompt"])
+            s.reviewed(r,review(r,False,f"Keep hair visible, variation {i}"),"v","a")
+        self.assertFalse(s.claim(True))
+        self.assertEqual(desk.summary(s)["panels"][0]["rev"],6)
+
+    def test_uncertain_expression_other_chain_and_tamper(self):
+        a=self.accept_anchor()
+        s=self.s
+        v=self.generate()
+        unsure=dict(review(v),verdict="unsure",issues=["emotion"])
+        judge.validate([worker.inputs(s,v)],{"reviews":[unsure]})
+        s.reviewed(v,unsure,"v","e")
+        self.assertEqual(desk.summary(s)["panels"][0]["cause"],"unsure")
+        other=self.generate()
+        s.reviewed(other,unsure,"v","e")
+        self.assertNotEqual(v["kind"],other["kind"])
+        self.assertRaises(Conflict,s.resolve,v["id"],other["id"],other["digest"],"accept")
+        s.resolve(v["id"],v["id"],v["digest"],"accept")
+        self.assertEqual(len(desk.trail(s,v["id"])["family"]),16)
+        self.assertFalse(s.feedback(False,[other["kind"]]))
+        self.assertEqual(s.get(a["id"])["state"],"approved")
+        s.image(other).write_bytes(b"changed")
+        self.assertRaises(Conflict,s.resolve,other["id"],other["id"],other["digest"],"accept")
+
+    def test_migrate_existing_retries_and_resume_draft(self):
+        first,_,h=self.three_versions()
+        s=self.s
+        with s.connect() as c:
+            c.execute("DELETE FROM panels")
+            c.execute("UPDATE jobs SET state='rejected' WHERE id=?",(h["id"],))
+            c.execute("INSERT INTO jobs(pid,kind,rev,state,prompt) VALUES('p0001','neutral',4,'held','old')")
+        s.recover()
+        s.recover()
+        self.assertEqual(len(desk.summary(s)["panels"]),1)
+        self.assertFalse(s.claim(True))
+        self.assertEqual(len(desk.trail(s,first["id"])["versions"]),3)
+        s.resolve(h["id"],h["id"],h["digest"],"redirect","新方向")
+        r=s.claim(False)[0]
+        s.reviewed(r,dict(review(r,False,"New individual repair."),lesson="具体描述",issues=["human"]),"r","a")
+        queued=s.claim(True)[0]
+        self.assertEqual(queued["rev"],4)
+        self.assertIn("New individual repair",queued["prompt"])
+
+    def test_immediate_repeat_filter_progress_and_trace(self):
+        s=self.s
+        m=monitor.QueueMonitor()
+        self.assertEqual(monitor.live(s,m)["queue"][0]["rev"],1)
+        first=self.generate()
+        self.assertRaises(Conflict,desk.traceable,s,first["id"])
+        s.reviewed(first,review(first,False),"x","a")
+        second=self.generate()
+        s.reviewed(second,review(second,False),"x","a")
+        self.assertEqual(desk.summary(s)["panels"][0]["cause"],"repeat")
+        self.assertFalse(s.claim(True))
+        self.assertEqual(monitor.live(s,m)["rejected"],2)
+        self.assertEqual(desk.rejected(s,{"who":["human"]})["total"],0)
+        self.assertEqual(desk.rejected(s,{"who":["agent"],"pid":["0001"]})["total"],2)
+        self.assertEqual(len(desk.trail(s,first["id"])["versions"]),2)
+        self.assertTrue(desk.comparison(s,desk.traceable(s,first["id"])))
+        self.assertRaises(Conflict, s.decide,first["id"],first["digest"],"accept")
+
+    def test_fused_graph_preserves_raw_and_cutout(self):
+        graph={"17":{"inputs":{"images":["16",0]}}}
+        cut={"1":{},"2":{"inputs":{"input":["1",0]}},"6":{"inputs":{"images":["2",0]}}}
+        fused=render.combined_graph(graph,cut)
+        self.assertEqual(fused["cut_2"]["inputs"]["input"],["16",0])
+        self.assertEqual(fused["cut_6"]["inputs"]["images"],["cut_2",0])
+        self.assertEqual(fused["17"],graph["17"])
+        self.assertEqual(cut["2"]["inputs"]["input"],["1",0])
+
+    def test_resolution_http_access_and_version_history(self):
+        s=self.s
+        first,_,head=self.three_versions()
+        server=desk.serve(s,0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        url="http://127.0.0.1:"+str(server.server_port)
+        client=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        def request(path,body=None,origin=url):
+            headers={"Origin":origin,"Content-Type":"application/json","X-Desk":"1"}
+            req=urllib.request.Request(url+path,None if body is None else pack(body).encode(),headers)
+            with client.open(req,timeout=5) as response:
+                return response.read()
+        self.assertEqual(json.loads(request("/api/live"))["rejected"],3)
+        self.assertEqual(json.loads(request("/api/rejected?who=agent&pid=p0001"))["total"],3)
+        self.assertEqual(len(json.loads(request("/api/trail/1"))["versions"]),3)
+        self.assertEqual(request("/candidate/1"),s.image(first).read_bytes())
+        self.assertEqual(request("/source/1"),s.photo(first["pid"]).read_bytes())
+        self.assertRaises(urllib.error.HTTPError,request,"/detail/1")
+        body=dict(head=head["id"],id=first["id"],digest=first["digest"],action="accept")
+        self.assertRaises(urllib.error.HTTPError,request,"/api/resolve",body,"https://example.invalid")
+        self.assertTrue(json.loads(request("/api/resolve",body))["ok"])
+        self.assertRaises(urllib.error.HTTPError,request,"/api/resolve",body)
+        self.assertEqual(json.loads(request("/detail/1"))["decision"],"accept")
+        self.assertEqual(json.loads(request("/export.json"))["panels"][0]["chosen"],first["id"])
+        self.assertFalse(json.loads(request("/api/summary"))["panels"])
+
+    def test_monitor_stale_queue_does_not_fake_steps(self):
+        import time
+        m=monitor.QueueMonitor()
+        item=self.s.claim(True)[0]
+        item["state"]="rendering"
+        folder=self.s.folder(item)/"evidence"/item["kind"]
+        folder.mkdir(parents=True)
+        (folder/"generation.json").write_text(pack({"status":"submitted","prompt_id":"test"}))
+        self.assertIn("等待 GPU 状态",m.stage(self.s,item))
+        m.snapshot=(time.time(),{"test":4},5)
+        self.assertIn("第 4 位",m.stage(self.s,item))
+        m.snapshot=(time.time(),{"test":0},2)
+        m.progress={"test":("11",2,4)}
+        self.assertIn("2/4",m.stage(self.s,item))
+        m.progress={"test":("cut_2",None,None)}
+        self.assertIn("抠图",m.stage(self.s,item))
+
+    def test_concurrent_choices_only_release_one_set(self):
+        a,b,h=self.three_versions()
+        outcomes=[]
+        def sign(r):
+            try:
+                self.s.resolve(h["id"],r["id"],r["digest"],"accept")
+                outcomes.append(True)
+            except Conflict:
+                outcomes.append(False)
+        threads=[threading.Thread(target=sign,args=(j,)) for j in (a,b)]
+        for t in threads:t.start()
+        for t in threads:t.join()
+        self.assertCountEqual(outcomes,[True,False])
+        self.assertEqual(desk.summary(self.s)["counts"]["e_queued"],15)
 
     def test_no_unreviewed_image_in_bundle(self):
         a = self.accept_anchor()

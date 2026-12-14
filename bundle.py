@@ -12,7 +12,8 @@ def bundle(store, destination, limit, include_accepted=False, accepted_only=Fals
         raise ValueError("Choose 1–1000 pairs")
     with store.connect(False) as c:
         jobs = c.execute("""SELECT * FROM jobs WHERE ((? AND state='pending') OR (? AND state='approved'))
-                        AND json_extract(verdict,'$.verdict')='pass' ORDER BY updated,id LIMIT ?""",
+                        AND (json_extract(verdict,'$.verdict')='pass' OR
+                             (state='approved' AND decision='accept')) ORDER BY updated,id LIMIT ?""",
                          (not accepted_only,include_accepted or accepted_only,limit)).fetchall()
     if not jobs:
         raise ValueError("No eligible pairs")

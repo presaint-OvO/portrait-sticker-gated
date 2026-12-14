@@ -1,10 +1,11 @@
-"""Durable, per-attempt state. Only decide() can grant the human gate."""
+"""Durable attempts. Human decisions are atomic in decide() and resolve()."""
 from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parent
@@ -50,6 +51,19 @@ CREATE TABLE IF NOT EXISTS jobs(
  CHECK(state!='approved' OR decision='accept'));
 CREATE INDEX IF NOT EXISTS by_state ON jobs(state,due,id);
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT);
+CREATE TABLE IF NOT EXISTS panels(
+ head INTEGER PRIMARY KEY REFERENCES jobs(id), cause TEXT NOT NULL, opened INTEGER DEFAULT (unixepoch()),
+ action TEXT, chosen INTEGER REFERENCES jobs(id), direction TEXT, decided INTEGER, previous TEXT,
+ lesson TEXT, analysis TEXT, failures INTEGER DEFAULT 0, due INTEGER DEFAULT 0, error TEXT DEFAULT '');
+CREATE UNIQUE INDEX IF NOT EXISTS single_approval ON jobs(pid,kind) WHERE state='approved';
+CREATE TABLE IF NOT EXISTS events (
+ id INTEGER PRIMARY KEY, job INTEGER REFERENCES jobs(id), state TEXT, at INTEGER DEFAULT (unixepoch()));
+CREATE INDEX IF NOT EXISTS event_time ON events(at);
+CREATE INDEX IF NOT EXISTS event_job ON events(job,id);
+CREATE TRIGGER IF NOT EXISTS job_events AFTER UPDATE OF state ON jobs WHEN OLD.state!=NEW.state
+BEGIN INSERT INTO events(job,state) VALUES(NEW.id,NEW.state); END;
+CREATE TRIGGER IF NOT EXISTS new_job_events AFTER INSERT ON jobs
+BEGIN INSERT INTO events(job,state) VALUES(NEW.id,NEW.state); END;
 CREATE TRIGGER IF NOT EXISTS check_parent BEFORE INSERT ON jobs WHEN NEW.kind!='neutral'
 BEGIN
  SELECT CASE WHEN NOT EXISTS(
@@ -172,41 +186,119 @@ class Store:
         with self.connect() as c:
             c.execute("UPDATE jobs SET state='queued' WHERE state='rendering'")
             c.execute("UPDATE jobs SET state='review' WHERE state='reviewing'")
+            # Upgrading an active queue: retain unrendered prompt drafts without
+            # showing them as pictures. No signed chain is reopened.
+            for j in list(c.execute("""SELECT * FROM jobs WHERE rev>3 AND state IN ('held','queued','parked')
+                         AND digest IS NULL AND NOT EXISTS(SELECT 1 FROM panels WHERE head IN
+                         (SELECT id FROM jobs h WHERE h.pid=jobs.pid AND h.kind=jobs.kind))""")):
+                if (self.folder(j)/'attempt.json').exists():
+                    continue
+                head = c.execute("""SELECT id FROM jobs WHERE pid=? AND kind=? AND rev=?
+                                 AND state='rejected' AND digest IS NOT NULL AND verdict IS NOT NULL""",
+                                 (j["pid"],j["kind"],j["rev"]-1)).fetchone()
+                if head:
+                    c.execute("UPDATE jobs SET state='parked' WHERE id=?", (j["id"],))
+                    self.panel(c, head[0], "limit")
+            for j in list(c.execute("""SELECT id FROM jobs WHERE state='pending' AND rev>=3
+                      AND NOT EXISTS(SELECT 1 FROM panels WHERE head IN
+                      (SELECT id FROM jobs h WHERE h.pid=jobs.pid AND h.kind=jobs.kind))""")):
+                self.panel(c, j[0], "limit")
+
+    @staticmethod
+    def panel(c, jid, cause):
+        c.execute("INSERT INTO panels(head,cause) VALUES(?,?)", (jid,cause))
+        c.execute("""UPDATE jobs SET state='panel',errors=0,error='',due=0,updated=unixepoch()
+                     WHERE id=?""", (jid,))
+
+    @staticmethod
+    def release(c, r):
+        if r["kind"] == "neutral":
+            c.executemany("""INSERT INTO jobs(pid,kind,parent,rev,prompt,state)
+                             VALUES(?,?,?,1,?,'queued')""",
+                          [(r["pid"], k, r["id"], v["prompt"]) for k, v in EMOTIONS.items()])
+
+    def resolve(self, head, jid, digest, action, direction=""):
+        """Sign exactly one reviewed version or request a new, directed round."""
+        if action not in ("accept","redirect") or not isinstance(direction,str):
+            raise ValueError("复核判定无效")
+        direction = direction.strip()
+        if action=="redirect" and not 1 <= len(direction) <= 500:
+            raise ValueError("请填写 1–500 字的修改方向")
+        with self.connect() as c:
+            h = c.execute("""SELECT j.* FROM panels p JOIN jobs j ON j.id=p.head
+                          WHERE p.head=? AND p.action IS NULL AND j.state='panel'""",(head,)).fetchone()
+            if not h or (action=="redirect" and head!=jid):
+                raise Conflict("本组已处理或版本已更新，请刷新")
+            r = c.execute("""SELECT j.*,p.photo_digest FROM jobs j JOIN people p USING(pid)
+                          WHERE j.id=? AND j.pid=? AND j.kind=? AND j.parent IS ? AND j.rev<=?
+                          AND j.state IN ('panel','rejected','archived') AND j.verdict IS NOT NULL""",
+                          (jid,h["pid"],h["kind"],h["parent"],h["rev"])).fetchone()
+            if (not r or not digest or r["digest"]!=digest or sha(self.image(r))!=digest
+                    or sha(self.photo(r["pid"]))!=r["photo_digest"]):
+                raise Conflict("请选择本组已评审、内容未变化的图片")
+            self.parent(r)
+            previous = {key:r[key] for key in ("decision","decided","reason","state","repair")}
+            c.execute("""UPDATE panels SET action=?,chosen=?,direction=?,decided=unixepoch(),previous=?
+                      WHERE head=?""", (action,jid,direction if action=="redirect" else "",pack(previous),head))
+            if action=="accept":
+                if head!=jid:
+                    c.execute("""UPDATE jobs SET state=CASE WHEN json_extract(verdict,'$.verdict')='fail'
+                               OR decision='reject' THEN 'rejected' ELSE 'archived' END WHERE id=?""",(head,))
+                c.execute("""UPDATE jobs SET state='approved',decision='accept',decided=unixepoch(),
+                           reason='',updated=unixepoch() WHERE id=?""",(jid,))
+                self.release(c,r)
+            else:
+                c.execute("""UPDATE jobs SET state='review',decision='reject',reason=?,decided=unixepoch(),
+                           repair=NULL,updated=unixepoch() WHERE id=?""",(direction,head))
 
     def paused(self, c):
         return bool(c.execute("SELECT 1 FROM settings WHERE k='paused' AND v='1'").fetchone())
 
-    def claim(self, render, size=4):
+    def claim(self, render, size=4, preview=False, expressions_only=False):
         with self.connect() as c:
-            if self.paused(c):
+            if self.paused(c) and not preview:
                 return []
             state, active = ("queued", "rendering") if render else ("review", "reviewing")
-            if render:
+            if render and not preview:
                 c.execute("UPDATE jobs SET state='queued' WHERE state='held' AND due<=unixepoch()")
             lane = "render_turn" if render else "review_turn"
             tick = c.execute("SELECT v FROM settings WHERE k=?", (lane,)).fetchone()
             turn = int(tick[0]) if tick else 0
-            # Limit speculative GPU work if vision is temporarily offline.
-            limit = render and c.execute("SELECT count(*) FROM jobs WHERE state='review'").fetchone()[0] >= 12
+            # Limit unreviewed work when a downstream service falls behind.
+            waiting = dict(c.execute("SELECT kind='neutral',count(*) FROM jobs WHERE state='review' GROUP BY kind='neutral'"))
             sql = """SELECT j.*, p.digest AS source_hash, p.appearance, p.photo_digest
                      FROM jobs j JOIN people p USING(pid)
                      WHERE j.state=? AND j.due<=unixepoch()"""
-            if limit:
-                sql += " AND (j.rev>1 OR j.kind!='neutral')"
-            # Ensure that a long expression run cannot starve all other portraits.
+            if expressions_only or (render and waiting.get(1,0)>=20):
+                sql += " AND j.kind!='neutral'"
+            if render and waiting.get(0,0)>=24:
+                sql += " AND j.kind='neutral'"
+            # Six fresh expressions, two early corrections, one anchor and one
+            # difficult case in ten slots. Vacant slots go to the next ready job.
+            classes = ('new','new','fix','new','anchor','new','fix','new','hard','new')
+            priority = classes[turn % len(classes)] if render else ('anchor' if turn%4==3 else 'expression')
+            category = """CASE WHEN j.kind='neutral' THEN 'anchor'
+                        WHEN j.rev=1 THEN 'new' WHEN j.rev<=4 THEN 'fix' ELSE 'hard' END"""
+            weight = category if render else "CASE WHEN j.kind='neutral' THEN 'anchor' ELSE 'expression' END"
             sql += """ ORDER BY (j.reason!='') DESC, EXISTS(
                        SELECT 1 FROM jobs prev WHERE prev.pid=j.pid AND prev.kind=j.kind
                        AND prev.decision='reject' AND prev.rev=j.rev-1) DESC,
-                       ((j.kind='neutral')=?) DESC,
-                       (j.rev>1) DESC, j.updated, p.ordinal, j.id LIMIT 50"""
-            pool = [dict(r) for r in c.execute(sql, (state, turn % 4 == 3))]
+                       (""" + weight + """=?) DESC, (j.kind!='neutral') DESC,"""
+            if render:
+                sql += """ (j.rev=1 AND j.kind!='neutral') DESC,
+                    (j.rev<=4) DESC, (j.kind='neutral' AND j.rev>1) DESC,"""
+            sql += " j.updated, j.id LIMIT 50"
+            pool = [dict(r) for r in c.execute(sql, (state, priority))]
+            if preview:
+                return pool[:size]
             if not pool:
                 return []
             neutral = pool[0]["kind"] == "neutral"
             c.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (lane, turn+1))
             # Isolate a malformed batch on retry and keep a human correction prompt single-subject.
             alone = render or pool[0]["errors"] or pool[0]["reason"]
-            batch = [r for r in pool if (r["kind"] == "neutral") == neutral][:1 if alone else size]
+            batch = [pool[0]] if alone else [r for r in pool if (r["kind"] == "neutral") == neutral
+                                               and not r["errors"] and not r["reason"]][:size]
             for r in batch:
                 c.execute("UPDATE jobs SET state=?, updated=unixepoch() WHERE id=?", (active, r["id"]))
             return batch
@@ -217,11 +309,24 @@ class Store:
             c.execute("""UPDATE jobs SET state='review',digest=?,origin=?,errors=0,error='',due=0,updated=unixepoch()
                          WHERE id=? AND state='rendering'""", (digest, origin, r["id"]))
 
-    def feedback(self, neutral):
+    def feedback(self, neutral, kinds=()):
         with self.connect(False) as c:
-            return [dict(r) for r in c.execute("""SELECT kind,
+            notes = [dict(r) for r in c.execute("""SELECT kind,
                 coalesce(nullif(json_extract(repair,'$.review.lesson'),''),reason) AS reason FROM jobs
                 WHERE (kind='neutral')=? AND decision='reject' ORDER BY decided DESC,id DESC LIMIT 20""", (neutral,))]
+            for kind in sorted(set(kinds)):
+                if (kind=="neutral")!=neutral:
+                    continue
+                for x in c.execute("""SELECT p.action,p.lesson,p.direction,j.verdict,j.repair FROM panels p
+                        JOIN jobs j ON j.id=p.chosen WHERE j.kind=? ORDER BY p.decided DESC LIMIT 12""",(kind,)):
+                    v=json.loads(x["verdict"])
+                    if x["action"]=="accept" and v["verdict"]!="pass":
+                        notes.append(dict(kind=kind, issues=v["issues"], relaxed=x["lesson"] or
+                            ("人工已接受该例，类似程度的以下偏差不单独拦截，仍核对明显缺陷。原判断："+v["evidence"])))
+                    elif x["action"]=="redirect":
+                        learned=json.loads(x["repair"])["review"].get("lesson") if x["repair"] else None
+                        notes.append(dict(kind=kind, priority=learned or x["direction"]))
+            return notes
 
     def reviewed(self, r, verdict, version, spec):
         if sha(self.image(r)) != r["digest"] or sha(self.photo(r["pid"])) != r["photo_digest"]:
@@ -232,11 +337,22 @@ class Store:
             job = c.execute("SELECT * FROM jobs WHERE id=? AND state='reviewing'", (r["id"],)).fetchone()
             if not job or job["digest"] != r["digest"]:
                 raise Conflict("过期评审")
+            reset=c.execute("""SELECT coalesce(max(j.rev),0) FROM panels p JOIN jobs j ON p.head=j.id
+                           WHERE j.pid=? AND j.kind=? AND p.action='redirect'""",(r["pid"],r["kind"])).fetchone()[0]
+            limit = r["rev"]-reset >= 3 and not job["reason"]
+            if verdict["verdict"]=="unsure":
+                if job["reason"] or not verdict["evidence"].strip():
+                    raise Conflict("无法确认的版本缺少疑点或人工指令")
+                c.execute("UPDATE jobs SET verdict=?,spec=? WHERE id=?",(pack(verdict),version,r["id"]))
+                self.panel(c,r["id"],"unsure")
+                return
             if verdict["verdict"] == "pass":
                 if job["decision"] or job["reason"] or verdict["issues"] or not verdict["evidence"].strip():
                     raise Conflict("不符合放行条件")
                 c.execute("""UPDATE jobs SET verdict=?,spec=?,state='pending',error='',errors=0,updated=unixepoch()
                              WHERE id=?""", (pack(verdict), version, r["id"]))
+                if limit:
+                    self.panel(c,r["id"],"limit")
                 return
             if verdict["verdict"] != "fail" or not verdict["fix"].strip():
                 raise Conflict("缺少修正指令")
@@ -245,23 +361,30 @@ class Store:
                 prompt = TEMPLATE.format(person=fix, possessive=json.loads(r["appearance"])["possessive"])
             else:
                 prompt = repair_prompt(r["kind"], fix)
-            if c.execute("SELECT 1 FROM jobs WHERE pid=? AND kind=? AND prompt=?",
-                         (r["pid"], r["kind"], prompt)).fetchone():
+            repeat=c.execute("SELECT 1 FROM jobs WHERE pid=? AND kind=? AND prompt=? AND state!='parked'",
+                             (r["pid"], r["kind"], prompt)).fetchone()
+            if repeat and job["reason"]:
                 raise Conflict("修改后的提示词与此前相同，重新评审")
             repair = pack(dict(review=verdict, version=version))
             c.execute("""UPDATE jobs SET state='rejected',verdict=coalesce(verdict,?),spec=coalesce(spec,?),
                         repair=?,error='',updated=unixepoch() WHERE id=?""",
                       (pack(verdict), version, repair, r["id"]))
-            # Repeated visual failures cool down, then resume automatically, without bypassing either gate.
-            next_state = "held" if r["rev"] % 4 == 0 and not job["reason"] else "queued"
-            delay = min(21600, 900 * 2 ** min(5, r["rev"] // 4 - 1)) if next_state == "held" else 0
-            c.execute("""INSERT INTO jobs(pid,kind,parent,rev,prompt,state,due)
-                         VALUES(?,?,?,?,?,?,unixepoch()+?)""",
-                      (r["pid"], r["kind"], r["parent"], r["rev"] + 1, prompt, next_state, delay))
+            if job["reason"]:
+                c.execute("""UPDATE panels SET lesson=?,analysis=? WHERE head=? AND action='redirect'""",
+                          (verdict.get("lesson"),verdict["evidence"],r["id"]))
+            if limit or repeat:
+                self.panel(c,r["id"],"limit" if limit else "repeat")
+                return
+            c.execute("""INSERT INTO jobs(pid,kind,parent,rev,prompt,state)
+                         VALUES(?,?,?,?,?,'queued') ON CONFLICT(pid,kind,rev) DO UPDATE SET prompt=excluded.prompt,
+                         state='queued',due=0,error='',errors=0,updated=unixepoch() WHERE jobs.state='parked'""",
+                      (r["pid"], r["kind"], r["parent"], r["rev"] + 1, prompt))
 
     def error(self, r, render, exc):
         with self.connect() as c:
             count = r["errors"] + 1
+            if isinstance(exc, subprocess.TimeoutExpired):
+                exc = "视觉评审超时，将拆分为单图重试"
             state = "queued" if render else "review"
             c.execute("""UPDATE jobs SET errors=?, error=?, state=?, due=?, updated=unixepoch()
                 WHERE id=? AND state IN ('rendering','reviewing')""",
@@ -288,10 +411,8 @@ class Store:
                 ("approved" if action == "accept" else "review", action, reason, jid, digest)).rowcount
             if not changed:
                 raise Conflict("这张图已经处理")
-            if action == "accept" and r["kind"] == "neutral":
-                c.executemany("""INSERT INTO jobs(pid,kind,parent,rev,prompt,state)
-                                 VALUES(?,?,?,1,?,'queued')""",
-                              [(r["pid"], k, jid, v["prompt"]) for k, v in EMOTIONS.items()])
+            if action == "accept":
+                self.release(c,r)
 
     def control(self, action, jid=None):
         with self.connect() as c:

@@ -1,5 +1,6 @@
 """One immutable sticker attempt on the existing local ComfyUI queue."""
 import logging
+import copy
 import re
 import shutil
 import sys
@@ -75,6 +76,20 @@ def _finish(client, storage, root, folder, attempt, target):
     return target
 
 
+def combined_graph(graph, cut):
+    """Feed decoded pixels to BiRefNet in the same GPU job, retaining both PNG outputs."""
+    result = copy.deepcopy(graph)
+    raw = graph["17"]["inputs"]["images"]
+    names = {k: "cut_" + k for k in cut if k != "1"}
+    for k, name in names.items():
+        node = copy.deepcopy(cut[k])
+        for key, value in node["inputs"].items():
+            if isinstance(value, list) and len(value) == 2 and value[0] in cut:
+                node["inputs"][key] = raw if value[0] == "1" else [names[value[0]], value[1]]
+        result[name] = node
+    return result
+
+
 def _execute(client, storage, root, graph, node, mode, path, key):
     """Resume a single stage. A timeout must never interrupt a shared GPU."""
     prefix = graph[node]["inputs"]["filename_prefix"]
@@ -82,7 +97,12 @@ def _execute(client, storage, root, graph, node, mode, path, key):
     resume = job.get("fingerprint") == key and job.get("graph") == graph and job.get("prefix") == prefix
     if resume and job.get("status") == "success":
         result = client.output_path(root, job)
-        if storage.valid(result, job["output_sha256"]):
+        cut_ok = True
+        if "cut_6" in graph:
+            saved = storage.checkpoint(path.with_name("cutout.json"))
+            cut_ok = (saved.get("prompt_id") == job["prompt_id"] and
+                      storage.valid(client.output_path(root, saved), saved.get("output_sha256")))
+        if cut_ok and storage.valid(result, job["output_sha256"]):
             return result
     queued = False
     if resume and job.get("status") == "submitted":
@@ -109,12 +129,17 @@ def _execute(client, storage, root, graph, node, mode, path, key):
         job["output"] = history["outputs"][node]["images"][0]
         result = client.output_path(root, job)
         digest = storage.png(result, (768, 768), mode)
+        if "cut_6" in graph:
+            mask = dict(job, output=history["outputs"]["cut_6"]["images"][0],
+                        prefix=graph["cut_6"]["inputs"]["filename_prefix"], status="success")
+            mask["output_sha256"] = storage.png(client.output_path(root, mask), (768, 768), "RGBA")
+            storage.write(path.with_name("cutout.json"), mask)
         storage.write(path, dict(job, status="success", output_sha256=digest))
         return result
     raise TimeoutError(f"ComfyUI job {jid} still pending, retry this attempt to resume")
 
 
-def generate(qa: Path, source: Path, anchor: Path | None, kind: str, prompt: str, folder: Path) -> Path:
+def generate(qa: Path, source: Path, anchor: Path | None, kind: str, prompt: str, folder: Path, *, revision=1) -> Path:
     """Call with an approved anchor for expressions and a fresh directory for each revision."""
     qa, source, folder = qa.resolve(), source.resolve(), folder.resolve()
     if folder.is_relative_to(qa) or not prompt.strip():
@@ -140,11 +165,19 @@ def generate(qa: Path, source: Path, anchor: Path | None, kind: str, prompt: str
                   workflow_sha256=storage.fingerprint([graph, cut, settings]),
                   imaging_sha256=storage.sha(Path(imaging.__file__)),
                   models_sha256=storage.sha(assets / "models.lock.json"))
-    key = storage.fingerprint(recipe)
     target = folder / f"{kind}.png"
     record = folder / "attempt.json"
     evidence = folder / "evidence" / kind
     with storage.lock(folder / "render.lock"):
+        saved = storage.read(record) if record.exists() else None
+        # Jobs in flight during an upgrade resume with their original graph and seed.
+        fused = saved is None or saved.get("mode") == "combined"
+        if fused:
+            if revision >= 3:
+                graph["11"]["inputs"]["noise_seed"] = int(storage.fingerprint(
+                    [recipe["source_sha256"], kind, prompt, revision])[:13], 16)
+            recipe.update(mode="combined", revision=revision, seed=graph["11"]["inputs"]["noise_seed"])
+        key = storage.fingerprint(recipe)
         if record.exists():
             attempt = storage.read(record)
             if (attempt["fingerprint"] != key or any(attempt.get(k) != v for k, v in recipe.items())
@@ -187,13 +220,18 @@ def generate(qa: Path, source: Path, anchor: Path | None, kind: str, prompt: str
         graph["1"]["inputs"]["image"] = prefix + "/reference.png"
         graph["5"]["inputs"]["text"] = prompt
         graph["17"]["inputs"]["filename_prefix"] = prefix + "/generated"
+        cut["6"]["inputs"]["filename_prefix"] = prefix + "/cutout"
+        if fused:
+            graph = combined_graph(graph, cut)
         raw = _execute(client, storage, root, graph, "17", "RGB", evidence / "generation.json",
                        storage.fingerprint([key, attempt["reference_sha256"]]))
-        _stage(raw, inputs / "raw.png", storage)
-        cut["1"]["inputs"]["image"] = prefix + "/raw.png"
-        cut["6"]["inputs"]["filename_prefix"] = prefix + "/cutout"
-        mask = _execute(client, storage, root, cut, "6", "RGBA", evidence / "cutout.json",
-                        storage.fingerprint([key, storage.sha(raw)]))
+        if fused:
+            mask = client.output_path(root, storage.read(evidence / "cutout.json"))
+        else:
+            _stage(raw, inputs / "raw.png", storage)
+            cut["1"]["inputs"]["image"] = prefix + "/raw.png"
+            mask = _execute(client, storage, root, cut, "6", "RGBA", evidence / "cutout.json",
+                            storage.fingerprint([key, storage.sha(raw)]))
         tmp = target.with_suffix(".part.png")
         imaging.present(raw, mask, tmp, settings, keep_symbols=not neutral)
         attempt.update(output_sha256=storage.png(tmp, (768, 768), "RGB"),

@@ -1,13 +1,50 @@
 <!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>贴纸验收台 · 单图优化</title><link rel="stylesheet" href="/style.css">
-</head><body>
+<title>贴纸验收台 · 单图优化</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/trace.css">
+<link rel="stylesheet" href="/panel.css"></head><body>
 <header>
  <div class="brand"><svg viewBox="0 0 40 40" width="36" height="36" fill="none" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#126e60"/><path d="M8 18a10 10 0 0 1 10-10h4a10 10 0 0 1 10 10v5l-9 9h-5A10 10 0 0 1 8 22Z" fill="#fff"/><path d="M22 32v-4q0-6 6-6h4" fill="#99e8bf"/><g stroke="#126e60" stroke-width="2.5" stroke-linecap="round"><path d="M15 16v2m9-2v2M15 22q2 3 5 2"/></g></svg>贴纸验收台</div>
- <nav><button id="inbox" class="on">待验收 <b id="count">–</b></button><button id="history">验收记录</button></nav>
- <button id="run"><i id="light"></i><span id="runText">正在连接</span><span data-icon="pulse"></span></button>
+ <nav><button id="inbox" class="on">待验收 <b id="count">–</b></button><button id="cases">多版复核 <b id="caseCount">–</b></button><button id="history">验收记录</button><button id="returns">退回追踪 <b id="failCount">–</b></button><button id="monitor">实时进度</button></nav>
+ <button id="run" title="查看实时进度"><i id="light"></i><span id="runText">正在连接</span><span data-icon="pulse"></span></button>
 </header>
+<button id="strip" title="展开实时进度">正在获取任务状态…</button>
+<section id="caseView" hidden>
+ <aside>
+  <button id="groupTab">待复核组<span>待选版</span></button>
+  <button id="learnTab">评审复盘<span id="learnCount"></span></button>
+  <div id="caseList"></div>
+ </aside>
+ <main id="caseMain">
+  <div id="caseGallery"></div><div id="learnList" hidden></div>
+  <div id="caseFoot" hidden><strong id="pickHint"></strong><button id="noChoice" class="border">都不合适</button><button class="primary" id="selectPass" disabled>选中一版后通过</button></div>
+ </main>
+</section>
+<section id="liveView" hidden>
+ <div class="monitorWrap">
+  <div class="line"><div><h1>实时进度</h1><small id="stamp"></small></div><div class="row"><a class="link" href="/export.json">导出记录</a><button class="border" id="pauseBtn">暂停队列</button></div></div>
+  <div id="metrics"></div>
+  <div class="liveGrid">
+   <div><section class="block"><h2>正在生成 <small id="gpuLine"></small></h2><div id="generating"></div></section>
+    <section class="block"><h2>正在评审 <small id="critics"></small></h2><div id="judging"></div><div id="reviewLearning"></div></section>
+    <section class="block"><h2>等待生成 <small>按当前优先级预览，调度时会轮换</small></h2><div id="upNext"></div></section>
+    <section class="block"><h2>等待初审</h2><div id="reviewNext"></div></section>
+    <section class="block"><h2>冷却与异常</h2><div id="caution"></div></section>
+   </div>
+   <section class="block log"><h2>最近操作 <small>点击已评审版本查看详情</small></h2><div id="activity"></div></section>
+  </div>
+ </div>
+</section>
+<section id="traceView" hidden>
+ <aside>
+  <div class="asideTitle"><h2>退回记录</h2><small id="matched"></small></div>
+  <div class="find"><input id="keyword" type="search" placeholder="搜索编号，如 p0008" aria-label="搜索人物编号">
+  <select id="who" aria-label="退回来源"><option value="">全部来源</option><option value="human">人工退回</option><option value="agent">评审退回</option></select>
+  <select id="kind" aria-label="筛选表情"><option value="">全部类型</option></select></div>
+  <div id="rejectList"></div>
+ </aside>
+ <main id="trail"><div class="note">正在加载记录…</div></main>
+</section>
 <div id="layout">
  <aside>
   <div class="asideTitle"><h2 id="listTitle">验收队列</h2><a href="/pending.zip" id="zip" title="下载队首最多 50 组待验收对比图" aria-label="打包下载" data-icon="download"></a></div>
@@ -27,8 +64,8 @@
     <article><div><span class="dot green"></span><strong id="targetTitle">生成锚点</strong><button class="zoom" aria-label="放大生成图" data-icon="zoom"></button></div><button class="canvas" aria-label="查看生成大图"><img id="candidate" alt="候选图"></button></article>
    </section>
    <section class="evidence">
-    <span id="pass"><span data-icon="check"></span>初审通过</span>
-    <p id="why"></p><button id="details">评审详情 <span data-icon="right"></span></button>
+    <span id="pass"><span data-icon="check"></span><span id="basis">初审通过</span></span>
+    <p id="why"></p><button id="chain">版本链</button><button id="details">评审详情 <span data-icon="right"></span></button>
    </section>
    <footer>
     <a id="download" class="link"><span data-icon="download"></span>保存对比图</a>
@@ -42,6 +79,13 @@
   </div>
  </main>
 </div>
+<dialog id="redirect">
+ <div class="dialogTitle"><h2>整组退回</h2><button data-close aria-label="关闭" data-icon="close"></button></div>
+ <div class="pad"><p id="directionFor"></p>
+  <textarea id="direction" aria-label="修改方向" placeholder="最需要改哪里？哪些细节可以保留？例如，眉毛无需一高一低，嘴角放松些，让人一眼能读出疑惑。" rows="5" maxlength="500"></textarea>
+  <small>按你的方向重新检查最新图，更新评审规则，只重绘这一组。再次存疑或满三版时请你再选。</small>
+  <div class="actions"><button data-close>取消</button><button class="primary" id="sendDirection" disabled>提交方向并重绘</button></div></div>
+</dialog>
 <dialog id="feedback">
  <div class="dialogTitle"><h2>退回修改</h2><button data-close aria-label="关闭" data-icon="close"></button></div>
  <div class="pad"><p id="feedbackFor"></p><div id="chips"></div>
@@ -52,4 +96,4 @@
 <dialog id="panel"><div class="dialogTitle"><h2 id="panelTitle"></h2><button data-close data-icon="close" aria-label="关闭"></button></div><div id="content" class="pad"></div></dialog>
 <dialog id="viewer"><button data-close data-icon="close" aria-label="关闭"></button><img id="big" alt="放大查看"></dialog>
 <div id="toast" role="status" hidden></div>
-<script src="/app.js"></script></body></html>
+<script src="/app.js"></script><script src="/panel.js"></script><script src="/trace.js"></script></body></html>

@@ -7,12 +7,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit,parse_qs
 import zipfile
 
 from PIL import Image, ImageOps
 
 from store import Store, Conflict, LABELS, ROOT, sha, pack
+from monitor import QueueMonitor,live
 
 WEB = ROOT / "web"
 
@@ -31,6 +32,14 @@ def summary(store):
             return [dict(row) for row in c.execute(sql)]
         pending = rows("""SELECT id,pid,kind,rev,updated FROM jobs
                          WHERE state='pending' ORDER BY updated,id""")
+        panels = rows("""SELECT j.id,j.pid,j.kind,j.rev,p.cause,p.opened
+                       FROM panels p JOIN jobs j ON j.id=p.head
+                       WHERE j.state='panel' AND p.action IS NULL ORDER BY p.opened,j.id""")
+        learning = rows("""SELECT p.head,j.id,j.pid,j.kind,j.rev,p.action,p.direction,p.analysis,p.lesson,
+                         p.error,p.decided,json_extract(j.verdict,'$.evidence') evidence
+                         FROM panels p JOIN jobs j ON j.id=p.chosen
+                         WHERE p.action='redirect' OR json_extract(j.verdict,'$.verdict')!='pass'
+                         ORDER BY p.decided DESC,p.head DESC LIMIT 15""")
         recent = rows("""SELECT id,pid,kind,rev,decision,reason,decided FROM jobs
                         WHERE decision IS NOT NULL ORDER BY decided DESC,id DESC LIMIT 100""")
         attention = rows("""SELECT id,pid,kind,rev,state,error FROM jobs
@@ -42,15 +51,72 @@ def summary(store):
                        FROM jobs WHERE state='rejected' ORDER BY updated DESC,id DESC LIMIT 12""")
         decisions = dict(c.execute("SELECT decision,count(*) FROM jobs WHERE decision IS NOT NULL GROUP BY decision"))
         return dict(total=total, waiting=waiting or 0, states=states, counts=counts, labels=LABELS,
+                    panels=panels,learning=learning,
                     decisions=decisions, paused=store.paused(c), active=active, attention=attention,
                     online=bool(hb and time.time() - int(hb[0]) < 25), pending=pending, recent=recent, fixes=fixes)
 
 
 def visible(store, jid):
     r = store.get(jid)
-    if not r["verdict"] or json.loads(r["verdict"])["verdict"] != "pass":
+    if not r["verdict"] or (json.loads(r["verdict"])["verdict"] != "pass" and not r["decision"]):
         raise Conflict("仅可查看初审通过的版本")
     return r
+
+
+def traceable(store, jid):
+    r=store.get(jid)
+    if not r["digest"] or not r["verdict"]:
+        raise Conflict("此版本尚未完成初审")
+    return r
+
+
+def rejected(store, query):
+    """Stable newest-first cursor, including a human return waiting for its new prompt."""
+    parts=["(json_extract(verdict,'$.verdict')='fail' OR decision='reject')"]
+    values=[]
+    for key,condition in (("pid","instr(lower(pid),?)>0"),("kind","kind=?")):
+        if query.get(key):
+            parts.append(condition)
+            values.append(query[key][0].lower().strip()[:50])
+    who=query.get("who",[""])[0]
+    if who=="human":
+        parts.append("decision='reject'")
+    elif who=="agent":
+        parts.append("decision IS NOT 'reject'")
+    where=" AND ".join(parts)
+    with store.connect(False) as c:
+        c.execute("BEGIN")
+        total=c.execute("SELECT count(*) FROM jobs WHERE "+where,values).fetchone()[0]
+        if query.get("before"):
+            stamp,jid=map(int,query["before"][0].split("-"))
+            where+=" AND (coalesce(decided,updated),id)<(?,?)"
+            values.extend((stamp,jid))
+        rows=[dict(r) for r in c.execute("""SELECT id,pid,kind,rev,coalesce(decided,updated) stamp,
+            decision,coalesce(nullif(reason,''),json_extract(verdict,'$.evidence')) evidence
+            FROM jobs WHERE """+where+" ORDER BY stamp DESC,id DESC LIMIT 41",values)]
+    return dict(total=total,rows=rows[:40],more=len(rows)>40)
+
+
+def trail(store,jid):
+    focus=store.get(jid)
+    with store.connect(False) as c:
+        c.execute("BEGIN")
+        family=[dict(r) for r in c.execute("""SELECT id,pid,kind,rev,state,decision,reason,parent,created,
+                updated,decided,origin,due,verdict IS NOT NULL AS ready
+                FROM jobs WHERE pid=? AND state!='parked' ORDER BY id""",(focus["pid"],))]
+        audits=[dict(r) for r in c.execute("""SELECT p.* FROM panels p JOIN jobs j ON p.head=j.id
+                      WHERE j.pid=? AND j.kind=? ORDER BY p.opened,p.head""",(focus["pid"],focus["kind"]))]
+        versions=[]
+        for record in c.execute("""SELECT * FROM jobs WHERE pid=? AND kind=? AND state!='parked' ORDER BY rev""",
+                                (focus["pid"],focus["kind"])):
+            row=dict(record)
+            for key in ("verdict","repair"):
+                if row[key]:
+                    row[key]=json.loads(row[key])
+            versions.append(row)
+    if focus["state"]=="parked":
+        raise Conflict("该草稿尚未生成")
+    return {"focus":jid,"pid":focus["pid"],"kind":focus["kind"],"family":family,"versions":versions,"audits":audits}
 
 
 def verified(store, r):
@@ -87,7 +153,8 @@ def export(store):
             for k in ("verdict", "repair"):
                 if row[k]:
                     row[k] = json.loads(row[k])
-        return dict(jobs=items, specs=dict(c.execute("SELECT * FROM specs")))
+        return dict(jobs=items, specs=dict(c.execute("SELECT * FROM specs")),
+                    panels=[dict(r) for r in c.execute("SELECT * FROM panels")])
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -124,16 +191,25 @@ class Handler(BaseHTTPRequestHandler):
             d = json.loads(self.rfile.read(length))
             if path == "/api/decide":
                 store.decide(int(d["id"]), d["digest"], d["action"], d.get("reason", ""))
+            elif path == "/api/resolve":
+                store.resolve(int(d["head"]),int(d["id"]),d["digest"],d["action"],d.get("direction",""))
             elif path == "/api/control":
                 store.control(d["action"], d.get("id"))
             else:
                 return self.send({}, status=404)
             return self.send({"ok": True})
-        if path in ("/", "/app.js", "/style.css"):
-            mime = {"/": "text/html", "/app.js": "application/javascript", "/style.css": "text/css"}[path]
+        if path in ("/", "/app.js", "/style.css","/trace.js","/trace.css","/panel.js","/panel.css"):
+            mime = "text/html" if path=="/" else "text/css" if path.endswith(".css") else "application/javascript"
             return self.send((WEB / (path[1:] or "index.html")).read_bytes(), mime + "; charset=utf-8")
         if path == "/api/summary":
             return self.send(summary(store))
+        if path == "/api/live":
+            return self.send(live(store,self.server.monitor))
+        if path == "/api/rejected":
+            return self.send(rejected(store,parse_qs(urlsplit(self.path).query)))
+        match = re.fullmatch(r"/api/trail/(\d+)",path)
+        if match:
+            return self.send(trail(store,int(match[1])))
         if path == "/export.json":
             return self.send(export(store), filename="sticker-reviews.json")
         if path == "/pending.zip":
@@ -148,7 +224,7 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/(detail|source|candidate|thumb|anchor|pair)/(\d+)", path)
         if m:
             kind, jid = m[1], int(m[2])
-            r = visible(store, jid)
+            r = visible(store,jid) if kind=="detail" else traceable(store,jid)
             if kind == "detail":
                 return self.send({k: r[k] for k in ("id", "pid", "kind", "rev", "origin", "prompt", "digest",
                                                     "parent", "decision", "reason", "spec")} |
@@ -162,7 +238,7 @@ class Handler(BaseHTTPRequestHandler):
                     out = io.BytesIO()
                     im.save(out, "PNG")
                 return self.send(out.getvalue(), "image/png")
-            path = {"source": original, "candidate": candidate, "anchor": store.parent(r)}[kind]
+            path = store.parent(r) if kind=="anchor" else original if kind=="source" else candidate
             if path:
                 return self.send(path.read_bytes(), "image/png")
         return self.send({"error": "找不到资源"}, status=404)
@@ -187,10 +263,13 @@ class Handler(BaseHTTPRequestHandler):
 def serve(store, port):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.store = store
+    server.monitor = QueueMonitor()
     return server
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--port", type=int, default=8791)
-    serve(Store(), p.parse_args().port).serve_forever()
+    server=serve(Store(), p.parse_args().port)
+    server.monitor.start()
+    server.serve_forever()

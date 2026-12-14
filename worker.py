@@ -66,7 +66,7 @@ def produce(store, r):
                 composite.convert("RGB").save(photo)
         elif sha(photo) != r["photo_digest"]:
             raise ValueError("原图副本已变化")
-        render.generate(store.qa, source, anchor, r["kind"], r["prompt"], store.folder(r))
+        render.generate(store.qa, source, anchor, r["kind"], r["prompt"], store.folder(r), revision=r["rev"])
         origin = "local"
     target = store.image(r)
     with Image.open(target) as im:
@@ -91,6 +91,7 @@ def inputs(store, r):
     history = [dict(human=row["reason"], last_fix=json.loads(row["repair"])["review"]["fix"])
                for row in past if row["repair"]]
     return dict(key=f'{r["pid"]}/{r["kind"]}/v{r["rev"]}', kind=r["kind"], human=r["reason"],
+                previous_verdict=json.loads(r["verdict"]) if r["reason"] and r["verdict"] else None,
                 prior=history, target=EMOTIONS[r["kind"]]["prompt"] if anchor else "neutral",
                 images=[photo, anchor, candidate] if anchor else [photo, candidate])
 
@@ -105,7 +106,7 @@ def assess(store, jobs):
             store.error(r, False, exc)
     if not batch:
         return
-    feedback = store.feedback(batch[0][0]["kind"] == "neutral")
+    feedback = store.feedback(batch[0][0]["kind"] == "neutral", [r["kind"] for r,_ in batch])
     result, version, spec = judge.review([data for _, data in batch], feedback, store.home / "scratch")
     for r, data in batch:
         try:
@@ -117,11 +118,19 @@ def assess(store, jobs):
             store.error(r, False, exc)
 
 
-def loop(store, render_mode, stop):
+def loop(store, render_mode, stop, expressions_only=False):
     while not stop.is_set():
         jobs = []
         try:
-            jobs = store.claim(render_mode, size=5)
+            if not render_mode:
+                # Coalesce arrivals briefly so consecutive GPU outputs share one CLI session.
+                with store.connect(False) as c:
+                    pending = c.execute("""SELECT count(*),min(updated),max(reason!='') FROM jobs
+                                WHERE state='review' AND due<=unixepoch()""").fetchone()
+                if 0 < pending[0] < 3 and time.time()-pending[1] < 12 and not pending[2]:
+                    stop.wait(2)
+                    continue
+            jobs = store.claim(render_mode, size=4, expressions_only=expressions_only)
             if not jobs:
                 stop.wait(2)
             elif render_mode:
@@ -133,6 +142,40 @@ def loop(store, render_mode, stop):
             for r in jobs:
                 store.error(r, render_mode, exc)
             stop.wait(10 if render_mode else 30)
+
+
+def learn_one(store):
+    with store.connect(False) as c:
+        if store.paused(c):
+            return False
+        row = c.execute("""SELECT j.*,s.photo_digest,p.head,p.failures FROM panels p
+                       JOIN jobs j ON j.id=p.chosen JOIN people s ON s.pid=j.pid
+                       WHERE p.action='accept' AND p.lesson IS NULL AND p.due<=unixepoch()
+                       AND json_extract(j.verdict,'$.verdict') IN ('fail','unsure')
+                       ORDER BY p.decided LIMIT 1""").fetchone()
+    if not row:
+        return False
+    try:
+        out=judge.reconsider(inputs(store,row),json.loads(row['verdict']),store.home/'scratch')
+        with store.connect() as c:
+            c.execute("""UPDATE panels SET analysis=?,lesson=?,error='' WHERE head=?""",
+                      (out["analysis"],out["lesson"],row["head"]))
+    except Exception as exc:
+        logging.exception("Analyzing selected version %s",row["id"])
+        with store.connect() as c:
+            c.execute("""UPDATE panels SET failures=failures+1,error=?,due=unixepoch()+? WHERE head=?""",
+                      (type(exc).__name__, min(3600,60*2**min(row["failures"],6)),row["head"]))
+    return True
+
+
+def learning_loop(store, stop):
+    while not stop.is_set():
+        try:
+            if not learn_one(store):
+                stop.wait(5)
+        except Exception:
+            logging.exception("Learning queue")
+            stop.wait(20)
 
 
 def scan_loop(store, stop):
@@ -192,10 +235,14 @@ def start(store):
     store.recover()
     store.scan()
     stop = threading.Event()
-    for fn, args in [(loop, (store, True, stop)), (loop, (store, False, stop)),
-                     (scan_loop, (store, stop)), (cache_loop, (store, stop))]:
-        threading.Thread(target=fn, args=args, daemon=True).start()
-    return stop
+    threads = []
+    for fn, args in [(loop, (store, True, stop)), (loop, (store, True, stop)),
+                     (loop, (store, False, stop)), (loop, (store, False, stop, True)),
+                     (learning_loop,(store,stop)), (scan_loop, (store, stop)), (cache_loop, (store, stop))]:
+        thread = threading.Thread(target=fn, args=args, daemon=True)
+        thread.start()
+        threads.append(thread)
+    return stop, threads
 
 
 if __name__ == "__main__":
@@ -206,10 +253,18 @@ if __name__ == "__main__":
     _, _, storage = render._renderer(s.qa)
     try:
         with storage.lock(s.home / "worker.lock"):
-            signal = start(s)
+            signal, threads = start(s)
+            with s.connect() as conn:
+                conn.execute("INSERT OR REPLACE INTO settings VALUES('engine','panel-v3')")
             while not signal.is_set():
                 with s.connect() as conn:
                     conn.execute("INSERT OR REPLACE INTO settings VALUES('heartbeat',unixepoch())")
+                    if conn.execute("DELETE FROM settings WHERE k='drain' AND v='1'").rowcount:
+                        signal.set()
                 signal.wait(5)
+            for thread in threads:
+                thread.join()
+            with s.connect() as conn:
+                conn.execute("DELETE FROM settings WHERE k='heartbeat'")
     except storage.WorkerBusy:
         print("Workbench worker already running")

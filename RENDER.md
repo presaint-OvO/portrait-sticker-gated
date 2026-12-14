@@ -1,6 +1,8 @@
 # 单张生成
 
-`render.generate(qa, source, anchor, kind, prompt, folder)` 同步执行一次 768 × 768 渲染。由工作进程调用，网页请求无需等待 GPU。
+`render.generate(qa, source, anchor, kind, prompt, folder, revision=1)` 同步执行一次 768 × 768 渲染。由工作进程调用，网页请求无需等待 GPU。
+
+同一作业完成图像生成和背景分离。解码像素直接送入抠图节点，同时保存原始 RGB 和抠图 RGBA 两个输出。两份执行证据共享一个作业 ID。省略中间 PNG 量化再读入的步骤，边缘可能有细微变化。旧任务按原来的两阶段图恢复。前两版保留基础种子，从第三版起依据输入校验值、表情、提示词、版本号派生稳定的新种子，便于复现并减少近似重复。
 
 * `qa` 指向已配置的 `portrait-sticker-qa` 本地目录。使用其中 `.work/host.json` 指定的 `runtime/.venv/Scripts/python.exe`，需要 Pillow、NumPy、SciPy 和 OpenCV。原管线负责校验模型文件并启动 127.0.0.1:8188 上的 CUDA ComfyUI。
 * `source` 是未经裁剪的原始 PNG。锚点使用 `kind="neutral"` 和 `anchor=None`，沿用原管线的人脸裁剪、白底补边、风格参考和 9B 工作流。

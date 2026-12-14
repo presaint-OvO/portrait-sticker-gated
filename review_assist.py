@@ -1,4 +1,4 @@
-"""Optional second critic. No GPU access. Requires a live primary worker."""
+"""Optional backlog critic. No GPU access. Requires a live primary worker."""
 import logging
 import time
 
@@ -20,19 +20,34 @@ def assist(store):
     with store.connect() as c:
         if store.paused(c):
             return True
-        # Help only if a primary critic is busy. Don't multiply ordinary expression requests.
+        # Only help busy critics. Keep ordinary expression batches on the primary lanes.
         busy = c.execute("SELECT count(*) FROM jobs WHERE state='reviewing'").fetchone()[0]
         if not busy:
+            return True
+        # Give the dedicated visual reconsideration lane precedence.
+        if c.execute("""SELECT 1 FROM panels p JOIN jobs j ON j.id=p.chosen
+                     WHERE p.action='accept' AND p.lesson IS NULL AND p.due<=unixepoch()
+                     AND json_extract(j.verdict,'$.verdict') IN ('fail','unsure')""").fetchone():
             return True
         rows = [dict(r) for r in c.execute("""SELECT j.*,p.photo_digest,p.appearance FROM jobs j JOIN people p USING(pid)
                 WHERE state='review' AND due<=unixepoch() AND (kind='neutral' OR reason!='')
                 ORDER BY (reason!='') DESC, (rev>1) DESC, updated, id LIMIT 5""")]
+        if len(rows)<3 and not (rows and (rows[0]["reason"] or rows[0]["errors"])):
+            n=c.execute("""SELECT count(*) FROM jobs WHERE state='review' AND kind!='neutral'
+                        AND reason='' AND due<=unixepoch()""").fetchone()[0]
+            if n<12:
+                return True
+            rows=[dict(r) for r in c.execute("""SELECT j.*,p.photo_digest,p.appearance FROM jobs j
+                 JOIN people p USING(pid) WHERE state='review' AND due<=unixepoch()
+                 AND kind!='neutral' AND reason='' AND errors=0 ORDER BY updated,id LIMIT 4""")]
         if not rows:
             return True
         if rows[0]["reason"] or rows[0]["errors"]:
             rows = rows[:1]
-        elif len(rows)<3:
-            return True
+        else:
+            rows=[r for r in rows if not r["reason"] and not r["errors"]]
+            if len(rows)<3:
+                return True
         c.executemany("UPDATE jobs SET state='reviewing',updated=unixepoch() WHERE id=?",[(r["id"],) for r in rows])
     try:
         assess(store, rows)
