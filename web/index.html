@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>贴纸验收台 · 单图优化</title><link rel="stylesheet" href="/style.css">
+</head><body>
+<header>
+ <div class="brand"><svg viewBox="0 0 40 40" width="36" height="36" fill="none" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#126e60"/><path d="M8 18a10 10 0 0 1 10-10h4a10 10 0 0 1 10 10v5l-9 9h-5A10 10 0 0 1 8 22Z" fill="#fff"/><path d="M22 32v-4q0-6 6-6h4" fill="#99e8bf"/><g stroke="#126e60" stroke-width="2.5" stroke-linecap="round"><path d="M15 16v2m9-2v2M15 22q2 3 5 2"/></g></svg>贴纸验收台</div>
+ <nav><button id="inbox" class="on">待验收 <b id="count">–</b></button><button id="history">验收记录</button></nav>
+ <button id="run"><i id="light"></i><span id="runText">正在连接</span><span data-icon="pulse"></span></button>
+</header>
+<div id="layout">
+ <aside>
+  <div class="asideTitle"><h2 id="listTitle">验收队列</h2><a href="/pending.zip" id="zip" title="下载队首最多 50 组待验收对比图" aria-label="打包下载" data-icon="download"></a></div>
+  <div id="filters"><button data-type="all" class="sel">全部</button><button data-type="a">锚点</button><button data-type="e">表情</button></div>
+  <div id="items"></div>
+  <div class="sideFoot"><div><span>锚点已验收</span><strong id="progress"></strong></div><progress id="bar" value="0" max="1"></progress></div>
+ </aside>
+ <main>
+  <div id="empty"><div class="emptyIcon" data-icon="stack"></div><h2 id="emptyTitle">正在加载队列</h2><p id="emptyHint">只展示视觉评审已放行的图片</p></div>
+  <div id="desk" hidden>
+   <div class="title">
+    <div class="idLine"><span id="stage"></span><h1 id="pid"></h1><span id="version"></span></div>
+    <div class="row"><button id="prev" title="上一张 ←" aria-label="上一张" data-icon="left"></button><span id="position"></span><button id="next" title="下一张 →" aria-label="下一张" data-icon="right"></button></div>
+   </div>
+   <section id="images">
+    <article><div><span class="dot"></span><strong id="srcTitle">输入照片</strong><button id="swap" hidden>切换为锚点</button><button class="zoom" aria-label="放大输入图" data-icon="zoom"></button></div><button class="canvas" aria-label="查看输入大图"><img id="original" alt="输入照片"></button></article>
+    <article><div><span class="dot green"></span><strong id="targetTitle">生成锚点</strong><button class="zoom" aria-label="放大生成图" data-icon="zoom"></button></div><button class="canvas" aria-label="查看生成大图"><img id="candidate" alt="候选图"></button></article>
+   </section>
+   <section class="evidence">
+    <span id="pass"><span data-icon="check"></span>初审通过</span>
+    <p id="why"></p><button id="details">评审详情 <span data-icon="right"></span></button>
+   </section>
+   <footer>
+    <a id="download" class="link"><span data-icon="download"></span>保存对比图</a>
+    <div id="historyInfo" hidden></div>
+    <div class="actions" id="actions">
+     <button id="skip">稍后处理</button>
+     <button id="reject" class="border"><span data-icon="undo"></span>退回修改</button>
+     <button id="approve" class="primary"><span data-icon="check"></span><span id="approveText">通过锚点</span></button>
+    </div>
+   </footer>
+  </div>
+ </main>
+</div>
+<dialog id="feedback">
+ <div class="dialogTitle"><h2>退回修改</h2><button data-close aria-label="关闭" data-icon="close"></button></div>
+ <div class="pad"><p id="feedbackFor"></p><div id="chips"></div>
+ <textarea id="reason" placeholder="指出具体位置和问题，例如：原图的墨镜戴在头顶，锚点却画在眼前。" maxlength="500" rows="4"></textarea>
+ <small>原因会用于本张重绘，并提醒评审员复查同类问题。</small>
+ <div class="actions"><button data-close>取消</button><button class="primary" id="send" disabled>提交并重绘</button></div></div>
+</dialog>
+<dialog id="panel"><div class="dialogTitle"><h2 id="panelTitle"></h2><button data-close data-icon="close" aria-label="关闭"></button></div><div id="content" class="pad"></div></dialog>
+<dialog id="viewer"><button data-close data-icon="close" aria-label="关闭"></button><img id="big" alt="放大查看"></dialog>
+<div id="toast" role="status" hidden></div>
+<script src="/app.js"></script></body></html>

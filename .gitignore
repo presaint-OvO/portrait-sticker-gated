@@ -1,0 +1,8 @@
+.local/
+__pycache__/
+*.py[cod]
+.venv/
+*.log
+.env
+.vscode/
+node_modules/

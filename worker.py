@@ -1,0 +1,215 @@
+"""Independent producer and visual critic. Neither waits for a human response."""
+import json
+import logging
+import shutil
+import threading
+import time
+
+from PIL import Image, ImageOps
+import judge
+import render
+from store import EMOTIONS, PROMPTS, read, sha
+
+
+def cached(store, r):
+    """Only reuse the very first anchor when the source and recipe checks agree."""
+    if r["kind"] != "neutral" or r["rev"] != 1:
+        return None
+    old = store.qa / ".work/completed" / r["pid"]
+    marker = old / "complete.json"
+    if not marker.exists():
+        return None
+    data = read(marker)
+    renderer = store.qa / "pipeline/renderer"
+    assets = data["recipe"]["assets"]
+    if (data["source_sha256"] != r["source_hash"] or data["appearance"] != json.loads(r["appearance"])
+            or data["anchor_template_sha256"] != sha(PROMPTS / "neutral_prompt.txt")
+            or sha(renderer / "imaging.py") != data["recipe"]["imaging_sha256"]
+            or any(sha(renderer / "assets" / f) != assets[f] for f in
+                   ("models.lock.json", "style_reference.png", "presentation.json",
+                    "workflows/neutral.json", "workflows/cutout.json"))):
+        return None
+    proof = old / "evidence/neutral"
+    tile = read(proof / "tile.json")
+    gen = read(proof / "generation.json")
+    if (sha(proof / "tile.json") != data["stage_evidence_sha256"]["neutral"]
+            or sha(proof / "generation.json") != tile["generation_evidence_sha256"]
+            or sha(proof / "cutout.json") != tile["cutout_evidence_sha256"]
+            or gen["graph"]["5"]["inputs"]["text"] != r["prompt"]
+            or sha(old / "neutral.png") != tile["output_sha256"] or tile["output_sha256"] != data["anchor_sha256"]
+            or sha(old / "input.png") != data["input_sha256"]):
+        return None
+    folder = store.folder(r)
+    folder.mkdir(exist_ok=True, parents=True)
+    shutil.copyfile(old / "neutral.png", store.image(r))
+    shutil.copyfile(old / "input.png", store.photo(r["pid"]))
+    shutil.copyfile(marker, folder / "cache.json")
+    return data["anchor_sha256"]
+
+
+def produce(store, r):
+    pid = r["pid"]
+    source, photo = store.source(pid), store.photo(pid)
+    if sha(source) != r["source_hash"]:
+        raise ValueError("输入图哈希不符 " + pid)
+    photo.parent.mkdir(exist_ok=True, parents=True)
+    anchor = store.parent(r)
+    prior = cached(store, r)
+    if prior:
+        origin = "cache"
+    else:
+        if not r["photo_digest"]:
+            with Image.open(source) as im:
+                im = ImageOps.exif_transpose(im).convert("RGBA")
+                composite = Image.new("RGBA", im.size, "white")
+                composite.alpha_composite(im)
+                composite.convert("RGB").save(photo)
+        elif sha(photo) != r["photo_digest"]:
+            raise ValueError("原图副本已变化")
+        render.generate(store.qa, source, anchor, r["kind"], r["prompt"], store.folder(r))
+        origin = "local"
+    target = store.image(r)
+    with Image.open(target) as im:
+        if im.size != (768, 768) or im.mode != "RGB" or im.format != "PNG":
+            raise ValueError("输出规格不符")
+        im.verify()
+    digest = sha(target)
+    if prior and digest != prior:
+        raise ValueError("缓存校验失败")
+    store.rendered(r, digest, origin, sha(photo))
+
+
+def inputs(store, r):
+    candidate = store.image(r)
+    photo = store.photo(r["pid"])
+    if sha(candidate) != r["digest"] or sha(photo) != r["photo_digest"]:
+        raise ValueError("图片已变化")
+    anchor = store.parent(r)
+    with store.connect(False) as c:
+        past = c.execute("""SELECT reason,repair FROM jobs WHERE pid=? AND kind=? AND rev<?
+                            ORDER BY rev DESC LIMIT 4""", (r["pid"], r["kind"], r["rev"])).fetchall()
+    history = [dict(human=row["reason"], last_fix=json.loads(row["repair"])["review"]["fix"])
+               for row in past if row["repair"]]
+    return dict(key=f'{r["pid"]}/{r["kind"]}/v{r["rev"]}', kind=r["kind"], human=r["reason"],
+                prior=history, target=EMOTIONS[r["kind"]]["prompt"] if anchor else "neutral",
+                images=[photo, anchor, candidate] if anchor else [photo, candidate])
+
+
+def assess(store, jobs):
+    batch = []
+    for r in jobs:
+        try:
+            batch.append((r, inputs(store, r)))
+        except Exception as exc:
+            logging.exception("Reading %s", r["id"])
+            store.error(r, False, exc)
+    if not batch:
+        return
+    feedback = store.feedback(batch[0][0]["kind"] == "neutral")
+    result, version, spec = judge.review([data for _, data in batch], feedback, store.home / "scratch")
+    for r, data in batch:
+        try:
+            verdict = result[data["key"]]
+            store.reviewed(r, verdict, version, spec)
+            logging.info("Review %s %s %s", data["key"], version, verdict["verdict"])
+        except Exception as exc:
+            logging.exception("Recording %s", r["id"])
+            store.error(r, False, exc)
+
+
+def loop(store, render_mode, stop):
+    while not stop.is_set():
+        jobs = []
+        try:
+            jobs = store.claim(render_mode, size=5)
+            if not jobs:
+                stop.wait(2)
+            elif render_mode:
+                produce(store, jobs[0])
+            else:
+                assess(store, jobs)
+        except Exception as exc:
+            logging.exception("Batch %s", [r["id"] for r in jobs])
+            for r in jobs:
+                store.error(r, render_mode, exc)
+            stop.wait(10 if render_mode else 30)
+
+
+def scan_loop(store, stop):
+    while not stop.wait(90):
+        try:
+            store.scan()
+        except Exception:
+            logging.exception("Scanning for new sources")
+
+
+def prefetch(store):
+    """Copy verified first rounds in parallel with GPU repairs. Never submit GPU work here."""
+    with store.connect(False) as c:
+        if store.paused(c):
+            return
+        room = 15 - c.execute("SELECT count(*) FROM jobs WHERE state='review'").fetchone()[0]
+        if room < 3:
+            return
+        pool = [dict(r) for r in c.execute("""SELECT j.*, p.digest AS source_hash,p.appearance,p.photo_digest
+            FROM jobs j JOIN people p USING(pid)
+            WHERE j.kind='neutral' AND rev=1 AND state='queued' AND errors=0
+            ORDER BY p.ordinal LIMIT 60""")]
+    for r in pool:
+        if not (store.qa / ".work/completed" / r["pid"] / "complete.json").exists():
+            continue
+        with store.connect() as c:
+            if store.paused(c):
+                return
+            if not c.execute("UPDATE jobs SET state='rendering' WHERE id=? AND state='queued'", (r["id"],)).rowcount:
+                continue
+        try:
+            photo = store.photo(r["pid"])
+            photo.parent.mkdir(exist_ok=True, parents=True)
+            if sha(store.source(r["pid"])) != r["source_hash"]:
+                raise ValueError("Source hash mismatch")
+            digest = cached(store, r)
+            if digest and digest == sha(store.image(r)):
+                store.rendered(r, digest, "cache", sha(photo))
+                room -= 1
+                if room == 0:
+                    return
+        finally:
+            with store.connect() as c:
+                c.execute("UPDATE jobs SET state='queued' WHERE id=? AND state='rendering'", (r["id"],))
+
+
+def cache_loop(store, stop):
+    while not stop.is_set():
+        try:
+            prefetch(store)
+        except Exception:
+            logging.exception("Cache read failed")
+        stop.wait(30)
+
+
+def start(store):
+    store.recover()
+    store.scan()
+    stop = threading.Event()
+    for fn, args in [(loop, (store, True, stop)), (loop, (store, False, stop)),
+                     (scan_loop, (store, stop)), (cache_loop, (store, stop))]:
+        threading.Thread(target=fn, args=args, daemon=True).start()
+    return stop
+
+
+if __name__ == "__main__":
+    from store import Store
+    s = Store()
+    logging.basicConfig(filename=s.home / "worker.log", level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s")
+    _, _, storage = render._renderer(s.qa)
+    try:
+        with storage.lock(s.home / "worker.lock"):
+            signal = start(s)
+            while not signal.is_set():
+                with s.connect() as conn:
+                    conn.execute("INSERT OR REPLACE INTO settings VALUES('heartbeat',unixepoch())")
+                signal.wait(5)
+    except storage.WorkerBusy:
+        print("Workbench worker already running")
