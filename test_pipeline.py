@@ -18,7 +18,7 @@ import judge
 import priority
 import review_assist
 import worker
-from store import Store, Conflict, EMOTIONS, TEMPLATE, sha, pack
+from store import Store, Conflict, EMOTIONS, TEMPLATE, sha, pack, LEGACY, repair_prompt
 
 
 def review(r, ok=True, fix="Keep the original short hair and red jacket."):
@@ -167,6 +167,17 @@ class GateTest(unittest.TestCase):
                          initial.split("Keep the precise",1)[1])
         self.assertNotIn("REPLACE:",prompt)
         self.assertEqual(self.s.get(r["id"])["prompt"],initial)
+
+    def test_upgrade_can_handle_inflight_old_critic(self):
+        a=self.accept_anchor()
+        fix="Crying behind dark sunglasses. The rims occlude the tears."
+        with self.s.connect() as c:
+            for kind, spec in EMOTIONS.items():
+                c.execute("""INSERT INTO jobs(pid,kind,parent,rev,prompt,state)
+                          VALUES(?,?,?,2,?,'queued')""",
+                          (a["pid"],kind,a["id"],spec["prompt"]+LEGACY+fix))
+            for r in c.execute("SELECT kind,prompt FROM jobs WHERE rev=2"):
+                self.assertEqual(r["prompt"],repair_prompt(r["kind"],"REPLACE: "+fix))
 
     def test_interrupted_claim_and_error_never_auto_pass(self):
         job = self.s.claim(True)[0]

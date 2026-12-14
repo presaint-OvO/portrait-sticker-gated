@@ -59,6 +59,33 @@ BEGIN
 END;
 """
 
+# During a rolling upgrade, an already-running critic may still append an action
+# replacement to the original template. Expand it at insert time, before claim.
+LEGACY = " Specific correction for this image only: REPLACE: "
+SCHEMA += f"""
+CREATE TRIGGER IF NOT EXISTS local_action_replacement AFTER INSERT ON jobs
+WHEN NEW.kind!='neutral' AND NEW.rev>1 AND NEW.state IN ('held','queued')
+ AND instr(NEW.prompt,'{LEGACY}')>instr(NEW.prompt,'Keep the precise')
+ AND instr(NEW.prompt,'Keep the precise')>instr(NEW.prompt,'. ')
+ AND instr(NEW.prompt,'. ')>0
+BEGIN
+ UPDATE jobs SET prompt=substr(NEW.prompt,1,instr(NEW.prompt,'. ')+1)
+   || substr(NEW.prompt,instr(NEW.prompt,'{LEGACY}')+length('{LEGACY}'))
+   || ' ' || substr(NEW.prompt,instr(NEW.prompt,'Keep the precise'),
+                     instr(NEW.prompt,'{LEGACY}')-instr(NEW.prompt,'Keep the precise'))
+ WHERE id=NEW.id;
+END;
+"""
+
+
+def repair_prompt(kind, fix):
+    base = EMOTIONS[kind]["prompt"]
+    head, sep, rest = base.partition(". ")
+    if fix.startswith("REPLACE: ") and "Keep the precise" in base:
+        rest = "Keep the precise" + base.split("Keep the precise", 1)[1]
+        fix = fix.removeprefix("REPLACE: ")
+    return head + sep + fix + " " + rest
+
 
 class Store:
     def __init__(self, home=ROOT / ".local", qa=ROOT.parent / "portrait-sticker-qa"):
@@ -217,14 +244,7 @@ class Store:
             if r["kind"] == "neutral":
                 prompt = TEMPLATE.format(person=fix, possessive=json.loads(r["appearance"])["possessive"])
             else:
-                base = EMOTIONS[r["kind"]]["prompt"]
-                # Put the local repair before the common constraints. On repeated failures,
-                # allow the critic to replace conflicting expression instructions entirely.
-                head, sep, rest = base.partition(". ")
-                if fix.startswith("REPLACE: ") and "Keep the precise" in base:
-                    rest = "Keep the precise" + base.split("Keep the precise", 1)[1]
-                    fix = fix.removeprefix("REPLACE: ")
-                prompt = head + sep + fix + " " + rest
+                prompt = repair_prompt(r["kind"], fix)
             if c.execute("SELECT 1 FROM jobs WHERE pid=? AND kind=? AND prompt=?",
                          (r["pid"], r["kind"], prompt)).fetchone():
                 raise Conflict("修改后的提示词与此前相同，重新评审")
