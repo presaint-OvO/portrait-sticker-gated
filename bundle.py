@@ -7,13 +7,13 @@ from desk import comparison, name
 from store import Store, read, pack
 
 
-def bundle(store, destination, limit, include_accepted=False):
+def bundle(store, destination, limit, include_accepted=False, accepted_only=False):
     if not 1 <= limit <= 1000:
         raise ValueError("Choose 1–1000 pairs")
     with store.connect(False) as c:
-        jobs = c.execute("""SELECT * FROM jobs WHERE (state='pending' OR (? AND state='approved'))
+        jobs = c.execute("""SELECT * FROM jobs WHERE ((? AND state='pending') OR (? AND state='approved'))
                         AND json_extract(verdict,'$.verdict')='pass' ORDER BY updated,id LIMIT ?""",
-                         (include_accepted,limit)).fetchall()
+                         (not accepted_only,include_accepted or accepted_only,limit)).fetchall()
     if not jobs:
         raise ValueError("No eligible pairs")
     manifest = []
@@ -33,6 +33,8 @@ if __name__ == "__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
     parser.add_argument("--limit",type=int,default=50)
-    parser.add_argument("--include-accepted", action="store_true")
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--include-accepted", action="store_true")
+    mode.add_argument("--accepted-only", action="store_true")
     args=parser.parse_args()
-    print(bundle(Store(), args.output, args.limit, args.include_accepted), "pairs")
+    print(bundle(Store(), args.output, args.limit, args.include_accepted, args.accepted_only), "pairs")

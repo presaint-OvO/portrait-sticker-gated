@@ -15,6 +15,7 @@ from PIL import Image
 import bundle
 import desk
 import judge
+import priority
 import review_assist
 import worker
 from store import Store, Conflict, EMOTIONS, TEMPLATE, sha, pack
@@ -154,6 +155,19 @@ class GateTest(unittest.TestCase):
         self.assertEqual(len(desk.summary(self.s)["pending"]), 14)
         self.assertFalse(self.s.claim(True))
 
+    def test_replacement_confined_to_one_action_segment(self):
+        self.accept_anchor()
+        r=self.generate()
+        initial=EMOTIONS[r["kind"]]["prompt"]
+        replacement="Keep the complete oval sunglasses and smile with a wide grin."
+        self.s.reviewed(r,review(r,False,"REPLACE: "+replacement),"v","expression")
+        with self.s.connect(False) as c:
+            prompt=c.execute("SELECT prompt FROM jobs WHERE rev=2").fetchone()[0]
+        self.assertEqual(prompt,initial.split(". ")[0]+". "+replacement+" Keep the precise"+
+                         initial.split("Keep the precise",1)[1])
+        self.assertNotIn("REPLACE:",prompt)
+        self.assertEqual(self.s.get(r["id"])["prompt"],initial)
+
     def test_interrupted_claim_and_error_never_auto_pass(self):
         job = self.s.claim(True)[0]
         self.s.recover()
@@ -214,6 +228,23 @@ class GateTest(unittest.TestCase):
             self.assertEqual(len(rows),3)
             self.assertNotIn(anchor["id"],[r["id"] for r in rows])
             self.assertFalse(self.s.claim(False))
+
+    def test_priority_only_takes_new_revision_after_human_rejection(self):
+        self.assertFalse(priority.prioritize(self.s))
+        r = self.generate()
+        self.s.reviewed(r, review(r), "v1", "anchor")
+        self.s.decide(r["id"], r["digest"], "reject", "刘海错误")
+        self.assertFalse(priority.prioritize(self.s))
+        failed = self.s.claim(False)[0]
+        self.s.reviewed(failed,review(failed,False),"v2","changed")
+        with patch.object(priority,"produce") as draw:
+            self.s.control("pause")
+            self.assertFalse(priority.prioritize(self.s))
+            self.s.control("resume")
+            self.assertTrue(priority.prioritize(self.s))
+            self.assertEqual(draw.call_args.args[1]["rev"],2)
+            self.assertFalse(self.s.claim(True))
+            self.assertFalse(priority.prioritize(self.s))
 
     def test_loopback_download_and_post(self):
         server = desk.serve(self.s,0)

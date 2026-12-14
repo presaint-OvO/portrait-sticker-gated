@@ -167,7 +167,10 @@ class Store:
             if limit:
                 sql += " AND (j.rev>1 OR j.kind!='neutral')"
             # Ensure that a long expression run cannot starve all other portraits.
-            sql += """ ORDER BY (j.reason!='') DESC, ((j.kind='neutral')=?) DESC,
+            sql += """ ORDER BY (j.reason!='') DESC, EXISTS(
+                       SELECT 1 FROM jobs prev WHERE prev.pid=j.pid AND prev.kind=j.kind
+                       AND prev.decision='reject' AND prev.rev=j.rev-1) DESC,
+                       ((j.kind='neutral')=?) DESC,
                        (j.rev>1) DESC, j.updated, p.ordinal, j.id LIMIT 50"""
             pool = [dict(r) for r in c.execute(sql, (state, turn % 4 == 3))]
             if not pool:
@@ -214,7 +217,14 @@ class Store:
             if r["kind"] == "neutral":
                 prompt = TEMPLATE.format(person=fix, possessive=json.loads(r["appearance"])["possessive"])
             else:
-                prompt = EMOTIONS[r["kind"]]["prompt"] + " Specific correction for this image only: " + fix
+                base = EMOTIONS[r["kind"]]["prompt"]
+                # Put the local repair before the common constraints. On repeated failures,
+                # allow the critic to replace conflicting expression instructions entirely.
+                head, sep, rest = base.partition(". ")
+                if fix.startswith("REPLACE: ") and "Keep the precise" in base:
+                    rest = "Keep the precise" + base.split("Keep the precise", 1)[1]
+                    fix = fix.removeprefix("REPLACE: ")
+                prompt = head + sep + fix + " " + rest
             if c.execute("SELECT 1 FROM jobs WHERE pid=? AND kind=? AND prompt=?",
                          (r["pid"], r["kind"], prompt)).fetchone():
                 raise Conflict("修改后的提示词与此前相同，重新评审")
