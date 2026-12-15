@@ -31,9 +31,9 @@ WATCH = {
     "identity": ("服饰|衣服|发型|饰品|人物变样","对照锚点检查人物和穿戴。"),
 }
 DETAILS = {
-    "confused":"问号须有完整弯钩和下方点，按完整问号个数计。双眉对称本身不是错误。",
-    "tired":"数 Z 字而非整组。Z 不应带下方的点。",
-    "thinking":"区分大云框与小泡。没有大框时使用圆形小泡，不混入空白云框。按选定的视线、手部例外和连接小泡白边规则检查。",
+    "confused":"问号须有完整弯钩和下方点，按完整问号个数计。检查嘴线两端是否多出折返褶皱。双眉对称本身不是错误。",
+    "tired":"逐眼看闭眼线下是否自然衔接肤色，排查没有瞳孔的整块白色月牙，区分镜片反光。数 Z 字而非整组。Z 不应带下方的点。",
+    "thinking":"区分大云框与小泡。没有大框时数小泡，比较最大圆泡和可见虹膜的直径并写明，不将主云框按小泡评判。按选定的视线、手部例外和连接小泡白边规则检查。",
     "crying":"主泪珠左右分别核对。区分泪柱末端和独立散滴，检查眉额、镜片、脸颊遮挡关系。",
     "excited":"计外围星芒，不计眼内高光。保留瞳色和墨镜滤色。",
     "proud":"计外围闪星，不计眼内高光，确认眼睛结构。",
@@ -42,7 +42,7 @@ DETAILS = {
     "upset":"核对上缘平直的圆眼、虹膜、短小嘴线与头旁唯一符号。符号形状按最新选择判断。",
     "angry":"检查怒气符号缺笔、眼下不明白线和咬牙结构。",
     "surprised":"检查感叹号的点、其他无意义符号和镜片。",
-    "emotionally_touched":"泪珠挂在眼角，检查是否流成哭泣的泪柱，保持温柔微笑。",
+    "emotionally_touched":"泪珠挂在眼角，检查是否流成哭泣的泪柱，保持温柔微笑。透明镜片也要逐侧看下镜框，泪水被不透明框线遮挡，蓝色泪珠不能压在镜框上。",
     "happy":"数清外围星星，弧形笑眼和开口笑与兴奋区分。",
     "shy":"检查腮红与含蓄微笑，避免误读成难过。",
     "loving":"检查眨眼、甜笑和爱心，区分原有配饰与新增杂物。",
@@ -151,25 +151,33 @@ SYMBOL_WORDS={
 }
 
 
-def align_counts(text,kind,bounds):
+def align_counts(text,kind,bounds,*,template_start=None):
     """Correct explicit counts in older English repairs, leaving removal instructions intact."""
     if kind not in SYMBOL_WORDS or not bounds or not 2<=bounds[1]<=3:
         return text
     words="zero one two three four five six seven eight nine ten eleven twelve".split()
     # Restrict adjectives to avoid mistaking "four-point" or "four tips" for four symbols.
     pattern=re.compile(r"\b(?P<all>all )?(?P<num>[0-9]+|"+"|".join(words[2:])+r")(?= (?:"
-                       r"(?:small|tiny|floating|bright|black|red|yellow|soft|external|outer|peripheral|"
+                       r"(?:small|tiny|floating|bright|black|red|yellow|soft|external|outer|peripheral|uppercase|simple|distinct|complete|"
                        r"white-bordered|four[- ]point(?:ed)?) )*(?:"+SYMBOL_WORDS[kind]+r")\b)",re.I)
+    requested=None
     def adjust(match):
+        nonlocal requested
         word=match["num"].lower()
         n=int(word) if word.isdigit() else words.index(word)
-        if n<=bounds[1]:
-            return match[0]
         clause=re.split(r"[.,;!?]",text[:match.start()])[-1]
         if re.search(r"\b(remov\w*|eras\w*|delet\w*|clear\w*|replac\w*|reduc\w*|from|without|instead of|not)\b",clause,re.I):
             return match[0]
-        target=2 if bounds[0]<=2<=bounds[1] else bounds[1]
-        return "both" if target==2 and match["all"] else words[target]
+        target=n if n<=bounds[1] else max(2,bounds[0])
+        if template_start is not None:
+            if match.start()<template_start:
+                requested=target if bounds[0]<=target<=bounds[1] else None
+            elif requested is not None:
+                target=requested
+        if target==n:
+            return match[0]
+        result="both" if target==2 and match["all"] else words[target]
+        return result.capitalize() if match[0][0].isupper() else result
     return pattern.sub(adjust,text)
 
 
@@ -194,11 +202,11 @@ def prepare(c,r,base):
     elif kind=="excited" and selected_title(rules,"兴奋星芒数量限制"):
         new="Excited wide sparkling eyes with the original iris color and bright catchlights, raised eyebrows, enthusiastic open grin. Two soft yellow four-point sparkles beside the head."
     elif kind=="emotionally_touched" and selected_title(rules,"感动泪滴限于眼角"):
-        new="Soft watery eyes with a tiny glistening tear resting at the corner of the eye, dry cheeks, tender smile and a tiny heart."
+        new="Soft watery eyes with a tiny glistening tear resting at the corner of the eye, dry cheeks, tender smile and a tiny heart. Any glasses rims remain continuous in front of the tears."
     elif kind=="confused" and enabled(rules,"confused-quantity"):
-        new="Puzzled eyes, a slight brow quirk and a tiny natural unsure mouth. Two distinct black question marks beside the head, each with a curved hook and its own dot."
+        new="Puzzled eyes, a slight brow quirk and a tiny natural unsure mouth with smooth corners. Two distinct black question marks beside the head, each with a curved hook and its own dot."
     elif kind=="tired" and enabled(rules,"tired-quantity"):
-        new="Sleepy closed eyes, relaxed eyebrows and small tired mouth. Three simple black Z letters without dots beside the head."
+        new="Sleepy fully closed eyelids with uninterrupted skin tone directly beneath the lashes, relaxed eyebrows and small tired mouth. Three simple black Z letters without dots beside the head."
     elif kind=="happy" and enabled(rules,"happy-quantity"):
         new="Upward arc-shaped smiling eyes and a big joyful open grin with a red tongue. Two small yellow four-point sparkles beside the face."
     elif kind=="proud" and selected_title(rules,"得意表情的闪星数量限制"):
@@ -213,11 +221,13 @@ def prepare(c,r,base):
         prompt=prompt.replace("one isolated squiggle","one small tangled thought doodle")
         knot="ONE small black thought doodle beside the head: a single line loosely tangled in two open crossing loops with plenty of white space inside. It has a complete white sticker outline."
         new=action.split("Place ONE isolated")[0]+knot+" Keep the rest of the background clear and the cheeks dry."
+    template_start=None
     if new and action and tail and action in prompt:
+        template_start=prompt.index(action)
         prompt=prompt.replace(action,new.strip()+" ",1)
     if enabled(rules,"outline") and "white sticker border around each" not in prompt:
         prompt+=" Keep a complete white sticker border around each floating symbol."
     if ("glasses" in {t for j in history(c,kind) for t in concerns(kind,j['reason'])}
             and "Keep the lens tint" not in prompt):
         prompt+=" Keep the lens tint and both lower rims intact if glasses are present."
-    return align_counts(prompt,kind,limits(kind,rules))
+    return align_counts(prompt,kind,limits(kind,rules),template_start=template_start)

@@ -822,6 +822,18 @@ class GateTest(unittest.TestCase):
                      "Keep two yellow four-point sparkles."]:
             self.assertEqual(expressions.align_counts(text,"happy",[1,3]),text)
 
+    def test_local_count_wins_over_a_different_in_range_template_count(self):
+        self.s.recover()
+        with self.s.connect(False) as c:
+            for kind,fix,expected,unwanted in [
+                    ("tired","Place exactly two black uppercase Z letters beside the head.","Two simple black","Three simple black"),
+                    ("confused","Retain three complete question marks.","Three distinct black","Two distinct black")]:
+                base=EMOTIONS[kind]["prompt"]
+                text=expressions.prepare(c,dict(kind=kind,prompt=repair_prompt(kind,fix)),base)
+                self.assertIn(fix,text)
+                self.assertIn(expected,text)
+                self.assertNotIn(unwanted,text)
+
     def test_new_crying_range_keeps_history_without_repeating_the_old_constraint(self):
         self.s.recover()
         with self.s.connect() as c:
