@@ -79,6 +79,132 @@ class GateTest(unittest.TestCase):
         self.assertEqual(desk.summary(self.s)["states"], {"pending": 1, "reviewing": 1})
         self.assertFalse(self.s.claim(True))
 
+    def test_pause_persists_blocks_every_producer_and_suspends_auto_reviews(self):
+        self.accept_anchor()
+        r=self.generate()
+        s=self.s
+        s.control("pause")
+        self.add_person("p0002")
+        with s.connect() as c:
+            c.execute("INSERT INTO settings VALUES('heartbeat',unixepoch())")
+        restored=Store(s.home,s.qa)
+        restored.recover()
+        restored.scan()
+        self.assertEqual(desk.summary(restored)["total"],1)
+        self.assertFalse(restored.claim(True))
+        self.assertFalse(restored.claim(True,preview=True))
+        self.assertFalse(restored.claim(False))
+        self.assertFalse(priority.prioritize(restored))
+        with patch.object(worker,'cached') as cache, patch.object(review_assist,'assess') as assess:
+            worker.prefetch(restored)
+            self.assertTrue(review_assist.assist(restored))
+            cache.assert_not_called()
+            assess.assert_not_called()
+        snap=monitor.live(restored,monitor.QueueMonitor())
+        self.assertTrue(snap["paused"])
+        self.assertEqual((snap["active"],snap["queue"]),([],[]))
+        restored.control("resume")
+        self.assertEqual(restored.claim(False)[0]["id"],r["id"])
+        self.assertTrue(restored.claim(True))
+
+    def test_pause_accept_anchor_defers_fanout_and_keeps_gate(self):
+        s=self.s
+        r=self.generate()
+        s.reviewed(r,review(r),"v","a")
+        s.control("pause")
+        self.assertTrue(s.decide(r["id"],r["digest"],"accept"))
+        self.assertEqual(desk.summary(s)["states"],{"approved":1})
+        self.assertEqual(desk.summary(s)["deferred"],{"expressions":1})
+        self.assertFalse(s.claim(True))
+        s.control("resume")
+        s.control("resume")
+        self.assertEqual(desk.summary(s)["states"],{"approved":1,"queued":15})
+        self.assertEqual(s.claim(True)[0]["parent"],r["id"])
+
+    def test_pause_single_feedback_learns_without_prompt_or_render(self):
+        s=self.s
+        r=self.generate()
+        s.reviewed(r,review(r),"v","a")
+        s.control("pause")
+        s.decide(r["id"],r["digest"],"reject","头发太长")
+        job=s.claim(False)[0]
+        out={"analysis":"过长","lesson":"核对头发是否超过衣领"}
+        with patch.object(judge,"invoke",return_value=out) as call, patch.object(judge,"review") as review_call:
+            worker.assess(s,[job])
+            review_call.assert_not_called()
+            self.assertIn("头发太长",call.call_args.args[1])
+            self.assertEqual(set(call.call_args.args[2]["properties"]),{"analysis","lesson"})
+        self.assertFalse(s.claim(False))
+        self.assertEqual(len(desk.export(s)["jobs"]),1)
+        self.assertEqual(s.get(job["id"])["prompt"],r["prompt"])
+        self.assertEqual(s.feedback(True)[0]["reason"],out["lesson"])
+        self.assertEqual(desk.summary(s)["learning"][0]["action"],"reject")
+        self.assertEqual(desk.summary(s)["deferred"],{"repair":1})
+        s.control("resume")
+        s.control("pause")
+        self.assertFalse(s.claim(False))
+        s.control("resume")
+        fix=s.claim(False)[0]
+        self.assertEqual(worker.inputs(s,fix)["calibrated_rule"],out["lesson"])
+        s.reviewed(fix,dict(review(fix,False),lesson="额外信息",issues=["human"]),"v2","repaired")
+        self.assertEqual(s.feedback(True)[0]["reason"],out["lesson"])
+        self.assertEqual(s.claim(True)[0]["rev"],2)
+
+    def test_pause_allows_panel_reconsideration(self):
+        chosen,_,head=self.three_versions()
+        s=self.s
+        s.control("pause")
+        s.resolve(head["id"],chosen["id"],chosen["digest"],"accept")
+        with patch.object(judge,"invoke",return_value={"analysis":"过严","lesson":"小幅色差不拦截"}):
+            self.assertTrue(worker.learn_one(s))
+        self.assertIn("小幅色差",s.feedback(True,["neutral"])[0]["relaxed"])
+        self.assertFalse(s.claim(True))
+        self.assertEqual(len(desk.export(s)["jobs"]),3)
+        s.control("resume")
+        self.assertEqual(desk.summary(s)["counts"]["e_queued"],15)
+
+    def test_pause_round_feedback_calibrates_once_before_any_new_revision(self):
+        _,_,h=self.three_versions()
+        s=self.s
+        s.control("pause")
+        s.resolve(h["id"],h["id"],h["digest"],"redirect","发型覆盖范围需要检查")
+        with patch.object(judge,'invoke',return_value={"analysis":"发型偏差","lesson":"核对覆盖范围"}):
+            worker.assess(s,s.claim(False))
+        self.assertFalse(s.claim(False))
+        self.assertFalse(s.claim(True))
+        self.assertEqual(len(desk.trail(s,h["id"])["versions"]),3)
+        self.assertEqual(desk.summary(s)["learning"][0]["lesson"],"核对覆盖范围")
+        self.assertEqual(monitor.live(s,monitor.QueueMonitor())["learning"],0)
+        s.control("resume")
+        r=s.claim(False)[0]
+        self.assertEqual(r["id"],h["id"])
+        s.reviewed(r,dict(review(r,False),issues=["human"],lesson="修复提示"),"r","a")
+        self.assertEqual(desk.summary(s)["learning"][0]["lesson"],"核对覆盖范围")
+        self.assertEqual(s.claim(True)[0]["rev"],4)
+
+    def test_paused_panel_direction_can_resume_during_learning(self):
+        _,_,h=self.three_versions()
+        s=self.s
+        s.control("pause")
+        s.resolve(h["id"],h["id"],h["digest"],"redirect","保留刘海")
+        r=s.claim(False)[0]
+        self.assertTrue(r["rules_only"])
+        s.control("resume")
+        s.calibrated(r,{"analysis":"发型有偏差","lesson":"核对刘海"})
+        self.assertEqual(desk.summary(s)["learning"][0]["lesson"],"核对刘海")
+        self.assertEqual(s.claim(False)[0]["id"],h["id"])
+        self.assertFalse(desk.summary(s)["deferred"])
+
+    def test_pause_during_review_retains_result_and_defers_retry(self):
+        s=self.s
+        r=self.generate()
+        s.control("pause")
+        s.reviewed(r,review(r,False),"v","a")
+        self.assertEqual(desk.summary(s)["deferred"],{"redraw":1})
+        self.assertEqual(desk.summary(s)["states"],{"rejected":1})
+        s.control("resume")
+        self.assertIn("red jacket",s.claim(True)[0]["prompt"])
+
     def test_gate_atomic_and_idempotent(self):
         r = self.generate()
         self.assertRaises(Conflict, self.s.decide, r["id"], r["digest"], "accept")

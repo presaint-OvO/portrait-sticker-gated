@@ -51,6 +51,9 @@ CREATE TABLE IF NOT EXISTS jobs(
  CHECK(state!='approved' OR decision='accept'));
 CREATE INDEX IF NOT EXISTS by_state ON jobs(state,due,id);
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT);
+CREATE TABLE IF NOT EXISTS deferred(
+ job INTEGER PRIMARY KEY REFERENCES jobs(id),
+ action TEXT NOT NULL CHECK(action IN ('expressions','repair','redraw')), prompt TEXT);
 CREATE TABLE IF NOT EXISTS panels(
  head INTEGER PRIMARY KEY REFERENCES jobs(id), cause TEXT NOT NULL, opened INTEGER DEFAULT (unixepoch()),
  action TEXT, chosen INTEGER REFERENCES jobs(id), direction TEXT, decided INTEGER, previous TEXT,
@@ -123,6 +126,9 @@ class Store:
             c.close()
 
     def scan(self):
+        with self.connect(False) as c:
+            if self.paused(c):
+                return
         work = self.qa / ".work"
         if not (work / "selected").is_dir():
             raise FileNotFoundError(work / "selected")
@@ -146,6 +152,8 @@ class Store:
                     ready.append((pid, digest, pack(a), TEMPLATE.format(person=a["description"],
                                                                        possessive=a["possessive"])))
         with self.connect() as c:
+            if self.paused(c):
+                return
             c.executemany("INSERT OR IGNORE INTO people(pid,digest,ordinal) VALUES(?,?,?)", new)
             for pid, digest, a, prompt in ready:
                 changed = c.execute("UPDATE people SET appearance=? WHERE pid=? AND digest=? AND appearance IS NULL",
@@ -210,9 +218,11 @@ class Store:
         c.execute("""UPDATE jobs SET state='panel',errors=0,error='',due=0,updated=unixepoch()
                      WHERE id=?""", (jid,))
 
-    @staticmethod
-    def release(c, r):
+    def release(self, c, r):
         if r["kind"] == "neutral":
+            if self.paused(c):
+                c.execute("INSERT INTO deferred(job,action) VALUES(?,'expressions')", (r["id"],))
+                return
             c.executemany("""INSERT INTO jobs(pid,kind,parent,rev,prompt,state)
                              VALUES(?,?,?,1,?,'queued')""",
                           [(r["pid"], k, r["id"], v["prompt"]) for k, v in EMOTIONS.items()])
@@ -250,13 +260,15 @@ class Store:
             else:
                 c.execute("""UPDATE jobs SET state='review',decision='reject',reason=?,decided=unixepoch(),
                            repair=NULL,updated=unixepoch() WHERE id=?""",(direction,head))
+            return self.paused(c)
 
     def paused(self, c):
         return bool(c.execute("SELECT 1 FROM settings WHERE k='paused' AND v='1'").fetchone())
 
     def claim(self, render, size=4, preview=False, expressions_only=False):
-        with self.connect() as c:
-            if self.paused(c) and not preview:
+        with self.connect(not preview) as c:
+            rules_only = self.paused(c)
+            if rules_only and render:
                 return []
             state, active = ("queued", "rendering") if render else ("review", "reviewing")
             if render and not preview:
@@ -269,6 +281,10 @@ class Store:
             sql = """SELECT j.*, p.digest AS source_hash, p.appearance, p.photo_digest
                      FROM jobs j JOIN people p USING(pid)
                      WHERE j.state=? AND j.due<=unixepoch()"""
+            if rules_only:
+                # No automatic judging or prompt writing. Only learn from human decisions.
+                sql += """ AND j.decision='reject' AND j.reason!=''
+                           AND json_extract(j.repair,'$.rules_only') IS NOT 1"""
             if expressions_only or (render and waiting.get(1,0)>=20):
                 sql += " AND j.kind!='neutral'"
             if render and waiting.get(0,0)>=24:
@@ -300,6 +316,7 @@ class Store:
             batch = [pool[0]] if alone else [r for r in pool if (r["kind"] == "neutral") == neutral
                                                and not r["errors"] and not r["reason"]][:size]
             for r in batch:
+                r["rules_only"] = rules_only
                 c.execute("UPDATE jobs SET state=?, updated=unixepoch() WHERE id=?", (active, r["id"]))
             return batch
 
@@ -328,7 +345,30 @@ class Store:
                         notes.append(dict(kind=kind, priority=learned or x["direction"]))
             return notes
 
+    def calibrated(self, r, result):
+        """Record the human rule now. A separate prompt repair can run after resume."""
+        if not r.get("rules_only") or not r["reason"] or not result["lesson"].strip():
+            raise Conflict("缺少人工反馈或校准规则")
+        if sha(self.image(r)) != r["digest"] or sha(self.photo(r["pid"])) != r["photo_digest"]:
+            raise Conflict("复盘图片已变更")
+        self.parent(r)
+        review = dict(evidence=result["analysis"], lesson=result["lesson"], fix="")
+        with self.connect() as c:
+            paused = self.paused(c)
+            changed = c.execute("""UPDATE jobs SET state=?,repair=?,errors=0,error='',due=0,updated=unixepoch()
+                       WHERE id=? AND state='reviewing' AND decision='reject' AND digest=? AND reason=?""",
+                       ("rejected" if paused else "review",pack(dict(rules_only=True,review=review)),
+                        r["id"],r["digest"],r["reason"])).rowcount
+            if not changed:
+                raise Conflict("校准记录已变更")
+            c.execute("""UPDATE panels SET analysis=?,lesson=? WHERE head=? AND action='redirect'""",
+                      (result["analysis"],result["lesson"],r["id"]))
+            if paused:
+                c.execute("INSERT INTO deferred(job,action) VALUES(?,'repair')", (r["id"],))
+
     def reviewed(self, r, verdict, version, spec):
+        if r.get("rules_only"):
+            raise Conflict("仅校准时不能改写生成提示词")
         if sha(self.image(r)) != r["digest"] or sha(self.photo(r["pid"])) != r["photo_digest"]:
             raise Conflict("评审图片已变更")
         self.parent(r)
@@ -365,20 +405,46 @@ class Store:
                              (r["pid"], r["kind"], prompt)).fetchone()
             if repeat and job["reason"]:
                 raise Conflict("修改后的提示词与此前相同，重新评审")
-            repair = pack(dict(review=verdict, version=version))
+            prior = json.loads(job["repair"] or "{}")
+            calibration = prior.get("review") if prior.get("rules_only") else None
+            if calibration:
+                verdict = dict(verdict, lesson=calibration["lesson"])
+            repair = pack(dict(review=verdict, version=version, calibration=calibration))
             c.execute("""UPDATE jobs SET state='rejected',verdict=coalesce(verdict,?),spec=coalesce(spec,?),
                         repair=?,error='',updated=unixepoch() WHERE id=?""",
                       (pack(verdict), version, repair, r["id"]))
-            if job["reason"]:
+            if job["reason"] and not calibration:
                 c.execute("""UPDATE panels SET lesson=?,analysis=? WHERE head=? AND action='redirect'""",
                           (verdict.get("lesson"),verdict["evidence"],r["id"]))
             if limit or repeat:
                 self.panel(c,r["id"],"limit" if limit else "repeat")
                 return
-            c.execute("""INSERT INTO jobs(pid,kind,parent,rev,prompt,state)
-                         VALUES(?,?,?,?,?,'queued') ON CONFLICT(pid,kind,rev) DO UPDATE SET prompt=excluded.prompt,
-                         state='queued',due=0,error='',errors=0,updated=unixepoch() WHERE jobs.state='parked'""",
-                      (r["pid"], r["kind"], r["parent"], r["rev"] + 1, prompt))
+            if self.paused(c):
+                # A regular review already running when pause was clicked may finish.
+                c.execute("INSERT INTO deferred(job,action,prompt) VALUES(?,'redraw',?)", (r["id"],prompt))
+            else:
+                self.enqueue_revision(c,r,prompt)
+
+    @staticmethod
+    def enqueue_revision(c, r, prompt):
+        c.execute("""INSERT INTO jobs(pid,kind,parent,rev,prompt,state)
+                     VALUES(?,?,?,?,?,'queued') ON CONFLICT(pid,kind,rev) DO UPDATE SET prompt=excluded.prompt,
+                     state='queued',due=0,error='',errors=0,updated=unixepoch() WHERE jobs.state='parked'""",
+                  (r["pid"], r["kind"], r["parent"], r["rev"] + 1, prompt))
+
+    def resume_deferred(self, c):
+        # Same transaction as the mode switch. Retries, concurrent clicks and
+        # restarts cannot dispatch a partial set of children or duplicate work.
+        rows = list(c.execute("""SELECT j.*,d.action,d.prompt AS next_prompt FROM deferred d
+                               JOIN jobs j ON d.job=j.id ORDER BY j.updated,j.id"""))
+        for r in rows:
+            if r["action"]=="expressions":
+                self.release(c,r)
+            elif r["action"]=="repair":
+                c.execute("UPDATE jobs SET state='review',updated=unixepoch() WHERE id=?", (r["id"],))
+            else:
+                self.enqueue_revision(c,r,r["next_prompt"])
+            c.execute("DELETE FROM deferred WHERE job=?", (r["id"],))
 
     def error(self, r, render, exc):
         with self.connect() as c:
@@ -413,11 +479,14 @@ class Store:
                 raise Conflict("这张图已经处理")
             if action == "accept":
                 self.release(c,r)
+            return self.paused(c)
 
     def control(self, action, jid=None):
         with self.connect() as c:
             if action in ("pause", "resume"):
                 c.execute("INSERT OR REPLACE INTO settings VALUES('paused',?)", ("1" if action == "pause" else "0",))
+                if action=="resume":
+                    self.resume_deferred(c)
             elif action == "retry":
                 if not c.execute("""UPDATE jobs SET state=CASE WHEN digest IS NULL THEN 'queued' ELSE 'review' END,
                         errors=0,error='',due=0,updated=unixepoch() WHERE id=? AND state IN ('held','blocked')""",
@@ -425,3 +494,4 @@ class Store:
                     raise Conflict("该任务已恢复")
             else:
                 raise ValueError("未知操作")
+            return self.paused(c)

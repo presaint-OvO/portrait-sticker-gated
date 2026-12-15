@@ -42,7 +42,19 @@
 #trail .row{flex-wrap:wrap}
 #trail .track{flex-wrap:wrap}
 #trail .track label{white-space:nowrap}
-#pauseBtn{padding:7px 13px}
+#modeBar{display:flex;align-items:center;gap:18px;background:#eaf4ef;border-bottom:1px solid #d8e9df;flex:none;padding:6px 30px}
+#modeBar #strip{background:transparent;border:0;flex:1;min-width:0;padding:0;min-height:32px}
+#modeBar[data-mode=rules]{background:#fff6e5;border-color:#f0e2c4}
+#modeBar[data-mode=rules] #strip,#rulesLink{color:#80521c}
+#modeBar[data-mode=rules] .miniSpin{background:#c5862e}
+#rulesLink{font-size:13px;font-weight:600;white-space:nowrap}
+#modeBar #pauseBtn{min-height:32px;border:1px solid #a1c3b9;background:white;color:#155e52;font-size:13px;gap:8px;white-space:nowrap}
+#modeBar #pauseBtn:hover{background:#f1fffa;border-color:var(--main)}
+#modeBar #pauseBtn span{height:12px;width:9px;border-inline:3px solid currentColor}
+#modeBar[data-mode=rules] #pauseBtn span{width:0;border:6px solid transparent;border-left:9px solid currentColor;border-right:0}
+#modeBar[data-mode=rules] #pauseBtn{background:var(--main);color:white;border-color:var(--main)}
+#modeBar[data-mode=rules] #pauseBtn:hover{background:#105b4e}
+#pauseBtn{padding:5px 13px}
 #trail .row .openHistory{padding:6px 10px}
 #rejectList{min-height:0}
 #traceView aside{overflow:hidden}
@@ -60,6 +72,11 @@
 #caseFoot button{font-size:13px;padding:0 10px}
 }
 @media(max-width:750px){
+#modeBar{gap:9px;padding:5px 10px}
+#modeBar #strip{font-size:12px;gap:4px}
+#modeBar #pauseBtn{font-size:12px;gap:5px}
+#modeBar #strip strong{display:none}
+#rulesLink{font-size:11px}
 header{height:50px;padding:0 5px}nav{gap:1px;min-width:0}nav button{padding:0 2px;font-size:12px}
 #run,#failCount{display:none}
 #caseView{display:flex;flex-direction:column}
@@ -88,6 +105,8 @@ header{height:50px;padding:0 5px}nav{gap:1px;min-width:0}nav button{padding:0 2p
 #traceView main{min-width:0}
 }
 @media(max-width:385px){
+#rulesLink{display:none}
+#modeBar #strip{font-size:11px}
 nav button{font-size:11px}nav b{font-size:10px;padding:1px 3px}
 #trail .track .row{width:100%;justify-content:space-between}
 }

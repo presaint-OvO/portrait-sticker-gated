@@ -35,11 +35,19 @@ def summary(store):
         panels = rows("""SELECT j.id,j.pid,j.kind,j.rev,p.cause,p.opened
                        FROM panels p JOIN jobs j ON j.id=p.head
                        WHERE j.state='panel' AND p.action IS NULL ORDER BY p.opened,j.id""")
+        deferred = dict(c.execute("SELECT action,count(*) FROM deferred GROUP BY action"))
         learning = rows("""SELECT p.head,j.id,j.pid,j.kind,j.rev,p.action,p.direction,p.analysis,p.lesson,
                          p.error,p.decided,json_extract(j.verdict,'$.evidence') evidence
                          FROM panels p JOIN jobs j ON j.id=p.chosen
                          WHERE p.action='redirect' OR json_extract(j.verdict,'$.verdict')!='pass'
-                         ORDER BY p.decided DESC,p.head DESC LIMIT 15""")
+                         UNION ALL
+                         SELECT j.id,j.id,j.pid,j.kind,j.rev,'reject',j.reason,
+                           coalesce(json_extract(j.repair,'$.calibration.evidence'),json_extract(j.repair,'$.review.evidence')),
+                           json_extract(j.repair,'$.review.lesson'),j.error,j.decided,json_extract(j.verdict,'$.evidence')
+                         FROM jobs j WHERE j.decision='reject' AND NOT EXISTS
+                           (SELECT 1 FROM panels p WHERE p.head=j.id AND p.action='redirect')
+                         AND (j.repair IS NULL OR json_extract(j.repair,'$.review.lesson')!='')
+                         ORDER BY decided DESC,head DESC LIMIT 15""")
         recent = rows("""SELECT id,pid,kind,rev,decision,reason,decided FROM jobs
                         WHERE decision IS NOT NULL ORDER BY decided DESC,id DESC LIMIT 100""")
         attention = rows("""SELECT id,pid,kind,rev,state,error FROM jobs
@@ -51,7 +59,7 @@ def summary(store):
                        FROM jobs WHERE state='rejected' ORDER BY updated DESC,id DESC LIMIT 12""")
         decisions = dict(c.execute("SELECT decision,count(*) FROM jobs WHERE decision IS NOT NULL GROUP BY decision"))
         return dict(total=total, waiting=waiting or 0, states=states, counts=counts, labels=LABELS,
-                    panels=panels,learning=learning,
+                    panels=panels,learning=learning,deferred=deferred,
                     decisions=decisions, paused=store.paused(c), active=active, attention=attention,
                     online=bool(hb and time.time() - int(hb[0]) < 25), pending=pending, recent=recent, fixes=fixes)
 
@@ -190,14 +198,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("请求长度无效")
             d = json.loads(self.rfile.read(length))
             if path == "/api/decide":
-                store.decide(int(d["id"]), d["digest"], d["action"], d.get("reason", ""))
+                paused = store.decide(int(d["id"]), d["digest"], d["action"], d.get("reason", ""))
             elif path == "/api/resolve":
-                store.resolve(int(d["head"]),int(d["id"]),d["digest"],d["action"],d.get("direction",""))
+                paused = store.resolve(int(d["head"]),int(d["id"]),d["digest"],d["action"],d.get("direction",""))
             elif path == "/api/control":
-                store.control(d["action"], d.get("id"))
+                paused = store.control(d["action"], d.get("id"))
             else:
                 return self.send({}, status=404)
-            return self.send({"ok": True})
+            return self.send({"ok": True, "paused": paused})
         if path in ("/", "/app.js", "/style.css","/trace.js","/trace.css","/panel.js","/panel.css"):
             mime = "text/html" if path=="/" else "text/css" if path.endswith(".css") else "application/javascript"
             return self.send((WEB / (path[1:] or "index.html")).read_bytes(), mime + "; charset=utf-8")

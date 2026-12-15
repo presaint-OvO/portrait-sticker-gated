@@ -95,7 +95,8 @@ def live(store, monitor):
             return [dict(r) for r in c.execute(sql,params)]
         active=rows("""SELECT id,pid,kind,rev,state,updated,reason FROM jobs
                        WHERE state IN ('rendering','reviewing') ORDER BY state,updated,id""")
-        timeline=rows("""SELECT e.job AS id,j.pid,j.kind,j.rev,e.state,e.at,j.decision,j.decided,j.verdict IS NOT NULL AS ready
+        timeline=rows("""SELECT e.job AS id,j.pid,j.kind,j.rev,e.state,e.at,j.decision,j.decided,j.verdict IS NOT NULL AS ready,
+                    json_extract(j.repair,'$.rules_only') AS calibrated
                     FROM events e JOIN jobs j ON j.id=e.job
                     WHERE e.state IN ('pending','approved','rejected','blocked','held','review','panel')
                     AND NOT (j.state='panel' AND e.state IN ('pending','rejected'))
@@ -116,10 +117,17 @@ def live(store, monitor):
                   ORDER BY due LIMIT 100""")
         rejected=c.execute("SELECT count(*) FROM jobs WHERE json_extract(verdict,'$.verdict')='fail' OR decision='reject'").fetchone()[0]
         paused=store.paused(c)
+        deferred=dict(c.execute("SELECT action,count(*) FROM deferred GROUP BY action"))
+        learning=c.execute("""SELECT count(*) FROM jobs WHERE state IN ('review','reviewing')
+                            AND decision='reject' AND json_extract(repair,'$.rules_only') IS NOT 1""").fetchone()[0]
+        learning+=c.execute("""SELECT count(*) FROM panels p JOIN jobs j ON j.id=p.chosen
+                        WHERE p.action='accept' AND p.lesson IS NULL
+                        AND json_extract(j.verdict,'$.verdict') IN ('fail','unsure')""").fetchone()[0]
     for j in active:
-        j["operation"]=monitor.stage(store,j)
+        j["operation"]="根据反馈校准评审规则" if paused and j["reason"] else monitor.stage(store,j)
     preview=[{k:r[k] for k in ("id","pid","kind","rev")} for r in store.claim(True,6,preview=True)]
     when, positions, total=monitor.snapshot
     return dict(now=now, active=active, queue=preview, waiting=waiting, attention=held,
                 stats={v["state"]:v for v in stats},totals=totals, timeline=timeline, rejected=rejected,
-                paused=paused, gpu=None if time.time()-when>6 else {"total":total,"own":len(positions)})
+                paused=paused, deferred=deferred, learning=learning,
+                gpu=None if time.time()-when>6 else {"total":total,"own":len(positions)})

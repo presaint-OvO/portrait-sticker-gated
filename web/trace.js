@@ -16,7 +16,6 @@ function switchTo(key){
   for(const id of navIds) $(id).classList.toggle('on',id===key)
   $('layout').hidden=key!=='inbox'&&key!=='history'
   $('caseView').hidden=key!=='cases'
-  $('strip').hidden=key==='monitor'
   $('traceView').hidden=key!=='returns'
   $('liveView').hidden=key!=='monitor'
   if(key==='monitor'&&liveState&&state) showLive(liveState)
@@ -47,11 +46,26 @@ function readLocation(){
 for(const id of navIds) $(id).onclick=()=>navigate(id)
 $('run').onclick=$('strip').onclick=()=>navigate('monitor')
 $('chain').onclick=()=>{if(current)navigate('trail-'+current.id)}
-$('pauseBtn').onclick=async()=>{
-  if(!state||!liveState)return
+$('pauseBtn').onclick=async e=>{
+  if(!state||switching||e.detail>1)return
+  const action=state.paused?'resume':'pause'
+  switching=true
+  ++modeRevision
+  ++req
   $('pauseBtn').disabled=true
-  try{await control(liveState.paused?'resume':'pause');await pollLive()}
-  finally{$('pauseBtn').disabled=false}
+  try{
+    const {paused}=await api('/api/control',{action})
+    ++req
+    setGenerationMode(paused)
+    if(liveState)showLive({...liveState,paused})
+    toast(paused?'已暂停生成，继续根据反馈校准评审规则':'已恢复生成，继续处理保留的任务')
+  }catch(e){toast('状态切换失败 · '+e.message)}
+  finally{
+    switching=false
+    ++modeRevision
+    await Promise.all([refresh(),pollLive()])
+    $('pauseBtn').disabled=false
+  }
 }
 window.addEventListener('hashchange',readLocation)
 const emptyRow=s=>'<p class="note">'+esc(s)+'</p>'
@@ -67,13 +81,15 @@ function showLive(d){
   const limits=[]
   if(state.counts.e_review>=24)limits.push('表情')
   if(state.counts.a_review>=20)limits.push('锚点')
-  const backpressure=limits.length?limits.join('和')+'正在等待初审腾出位置，队列缩短后自动继续生成':''
-  const message=!online?'后台离线':d.paused?'队列已暂停，等待在途任务结束':g?titleOf(g)+'　'+g.operation:backpressure|| (judge.length?'生成队列等待调度':'等待新任务')
-  const mini='<span class="miniSpin"></span><b>'+esc(message)+'</b><span>'+gen.length+' 张生成中</span><span>'+judge.length+' 张评审中</span><strong>实时进度 ›</strong>'
+  const backpressure=limits.length&&!d.paused?limits.join('和')+'正在等待初审腾出位置，队列缩短后自动继续生成':''
+  const message=d.paused?(gen.length?'生成已暂停 · '+gen.length+' 张收尾中':'生成已暂停 · 仅校准评审规则'):
+    !online?'后台离线':g?titleOf(g)+'　'+g.operation:backpressure|| (judge.length?'生成队列等待调度':'等待新任务')
+  const progress=d.paused?(!online?'后台离线':d.learning?d.learning+' 条反馈待完成':'可继续验收和复核'):
+    gen.length+' 张生成中　'+judge.length+' 张评审中'
+  const mini='<span class="miniSpin"></span><b>'+esc(message)+'</b><span>'+esc(progress)+'</span>'+(page==='monitor'||d.paused?'':'<strong>实时进度 ›</strong>')
   change($('strip'),mini)
   if(page!=='monitor') return
-  txt('stamp',formatTime(d.now)+' 更新 · 每 2 秒刷新 · '+(d.paused?'已暂停':online?'后台运行中':'后台离线'))
-  txt('pauseBtn',d.paused?'恢复队列':'暂停队列')
+  txt('stamp',formatTime(d.now)+' 更新 · 每 2 秒刷新 · '+(!online?'后台离线':d.paused?'仅校准评审规则':'后台运行中'))
   function metric(name,num,note,total){
     return '<div class="metric"><small>'+esc(name)+'</small><b>'+num+(total?' <small>/ '+total+'</small>':'')+'</b><small>'+esc(note)+'</small></div>'
   }
@@ -83,16 +99,20 @@ function showLive(d){
     metric('近 15 分钟生成',d.stats.review?.n||0,'其中 '+(d.stats.review?.firsts||0)+' 张是首版表情')+
     metric('待验收 / 多版复核',state.pending.length+' / '+(state.panels?.length||0),(state.states.review||0)+' 张等初审 · '+(state.states.queued||0)+' 张等生成'))
   txt('gpuLine',d.gpu?'共享 GPU 共 '+d.gpu.total+' 个作业，本站 '+d.gpu.own+' 个':'GPU 队列暂时不可用')
-  txt('critics',judge.length+' 张 · 原图与候选图比对')
+  txt('critics',d.paused?'普通初审已暂停 · '+d.learning+' 条反馈待完成':judge.length+' 张 · 原图与候选图比对')
   const row=(j,op,age='')=>'<button class="job" data-job="'+j.id+'"><b>'+esc(titleOf(j))+'</b><span>'+esc(op)+'</span><small>'+esc(age)+'</small></button>'
   for(const [dest,group] of [['generating',gen],['judging',judge]]){
-    const extra=dest==='generating'&&backpressure?emptyRow(backpressure):''
+    const extra=dest==='generating'&&d.paused?emptyRow(gen.length?'只完成已经开始的任务，不再领取新图。':'首版和重绘均已暂停。'):
+      dest==='generating'&&backpressure?emptyRow(backpressure):''
     const html=group.map(j=>row(j,j.operation,elapsed(d.now-j.updated))).join('')
     change($(dest),html+extra||emptyRow('当前无在途任务'))
   }
   change($('reviewLearning'),(state.learning||[]).filter(j=>!j.lesson&&j.action==='accept').map(j=>row(j,j.error?'复盘等待重试':'人工选回复盘 · 核对原拦截点',elapsed(d.now-j.decided))).join(''))
-  change($('upNext'),d.queue.map(j=>row(j,j.rev>1?'局部重绘':'首次生成')).join('')||emptyRow('暂时没有可调度任务'))
-  change($('reviewNext'),d.waiting.map(j=>row(j,j.reason?'处理人工意见':'等待评审',elapsed(d.now-j.updated))).join('')||emptyRow('没有积压'))
+  txt('queueHint',d.paused?'已保留，恢复生成后继续':'按当前优先级预览，调度时会轮换')
+  const hold=d.deferred||{}
+  const retained=(state.states.queued||0)+' 张已排队 · '+(hold.expressions||0)+' 张锚点待派发表情 · '+((hold.repair||0)+(hold.redraw||0))+' 张待修复'
+  change($('upNext'),d.paused?emptyRow(retained):d.queue.map(j=>row(j,j.rev>1?'局部重绘':'首次生成')).join('')||emptyRow('暂时没有可调度任务'))
+  change($('reviewNext'),d.waiting.map(j=>row(j,j.reason?'处理人工意见':d.paused?'初审已暂停':'等待评审',elapsed(d.now-j.updated))).join('')||emptyRow('没有积压'))
   change($('caution'),d.attention.map(j=>'<div class="line">'+row(j,j.error?.startsWith('Command [')?'评审超时，将单独重试':j.error||'冷却至 '+formatTime(j.due))+
     (['held','blocked'].includes(j.state)?'<button data-retry="'+j.id+'">立即重试</button>':'')+'</div>').join('')||emptyRow('暂无异常或冷却任务'))
   let key=JSON.stringify(d.timeline)
@@ -100,7 +120,7 @@ function showLive(d){
     activityKey=key
     $('activity').innerHTML=d.timeline.map(j=>{
       const returned=j.decision==='reject'&&j.at===j.decided&&j.state==='review'
-      const action=returned?'人工退回':j.state==='review'?'生成完成':j.state==='pending'?'初审通过':stateName[j.state]
+      const action=returned?'人工退回':j.state==='rejected'&&j.calibrated?'规则已校准':j.state==='review'?(j.decision==='reject'&&j.at>j.decided?'等待修复':'生成完成'):j.state==='pending'?'初审通过':stateName[j.state]
       return '<button class="event" data-job="'+j.id+'"><small>'+formatTime(j.at)+'</small><b>'+esc(titleOf(j))+'</b><span class="tag '+(returned?'red':colorOf({...j,decision:null}))+'">'+action+'</span></button>'
     }).join('')||emptyRow('正在收集记录')
   }
@@ -112,12 +132,14 @@ $('liveView').addEventListener('click',async e=>{
 })
 let started=false,ticks=0
 async function pollLive(){
-  if(fetching)return
+  if(fetching||switching)return
+  const version=modeRevision
   fetching=true
   try{
     const d=await api('/api/live')
-    if(!state)return
+    if(!state||version!==modeRevision)return
     liveState=d
+    setGenerationMode(d.paused)
     if(!started){
       started=true
       for(const [key,lab] of Object.entries(state.labels)) $('kind').add(new Option(lab,key))
@@ -189,7 +211,7 @@ async function openTrail(id,quiet=false){
   try{
     const d=await api('/api/trail/'+id)
     if(serial!==traceRequest||focus!==id||page!=='returns')return
-    const sig=JSON.stringify([d.family,d.focus,d.audits])
+    const sig=JSON.stringify([d.family,d.focus,d.audits,state.paused])
     if(sig===traceSignature)return
     traceSignature=sig;trace=d
     const i=d.versions.findIndex(r=>r.id===id)
@@ -227,7 +249,9 @@ function drawTrail(quiet=false){
     (y?'<img src="/thumb/'+y.id+'" loading="lazy" alt="">':'<span class="placeholder">…</span>')+'<b>'+esc(labelOf(x))+'</b><small>V'+x.rev+' · '+statusOf(x)+'</small></button>').join('')
   const versions=v.map(x=>'<button data-job="'+x.id+'" class="ver '+colorOf(x)+(x.id===focus?' chosen':'')+'">'+(x.verdict?'<img loading="lazy" src="/thumb/'+x.id+'" alt="">':'')+'<span>V'+x.rev+'<small>'+statusOf(x)+'</small></span></button>').join('')
   const fix=repair?.fix?.replace(/^REPLACE: /,'')
-  const note=next?'已生成 V'+next.rev+' 的提示词 · '+statusOf(next):r.state==='panel'?'本组暂停重绘。可从「多版复核」选择任意已评审版本。':r.decision==='reject'?'已进入修复队列，等待评审给出修改建议。':prev?'本版已应用 V'+prev.rev+' 的修改建议。':'该版本暂无后续修改。'
+  const note=next?'已生成 V'+next.rev+' 的提示词 · '+statusOf(next):r.state==='panel'?'本组暂停重绘。可从「多版复核」选择任意已评审版本。':
+    r.decision==='reject'&&state.paused?(repair?.lesson?'评审规则已校准，恢复生成后再重绘。':'正在根据反馈校准评审规则，暂不重绘。'):
+    r.decision==='reject'?'已进入修复队列，等待评审给出修改建议。':prev?'本版已应用 V'+prev.rev+' 的修改建议。':'该版本暂无后续修改。'
   const before=prev?.repair?.review?.fix?.replace(/^REPLACE: /,'')
   root.innerHTML='<div class="trailWrap"><div class="title"><div class="idLine"><h1>'+esc(r.pid)+'</h1><b>'+esc(labelOf(r))+' · V'+r.rev+'</b>'+tag(r)+'</div>'+
     '<div class="row">'+(activeCase?'<button class="primary" data-pick="'+activeCase.head+'">多版复核</button>':'')+(r.state==='pending'?'<button class="primary" id="goInbox">去验收</button>':'')+
@@ -247,7 +271,7 @@ function drawTrail(quiet=false){
     '<details class="block" '+(expanded?'open':'')+'><summary>实际生成提示词'+(other?' · 版本对照':'')+'</summary>'+
     [r,other].filter(Boolean).map(x=>'<h3>V'+x.rev+' · '+(x.origin==='cache'?'校验复用':x.digest?'本机生成':'已拟定')+'</h3><pre>'+esc(x.prompt)+'</pre>').join('')+'</details>'+
     '<section class="block"><h3>同一输入的锚点和表情 <small>点击切换版本链</small></h3><div class="family">'+buttons+'</div>'+
-    (family.size===1?'<p class="note">锚点经人工通过后才会创建 15 个表情任务。</p>':'')+'</section></div>'
+    (family.size===1?'<p class="note">'+(state.paused?'已暂停生成。人工通过的锚点将在恢复后派发表情。':'锚点经人工通过后才会创建 15 个表情任务。')+'</p>':'')+'</section></div>'
   root.scrollTop=quiet?sc:0
   if(quiet)$('versions').scrollLeft=horizontal
   else {

@@ -8,7 +8,11 @@
  <nav><button id="inbox" class="on">待验收 <b id="count">–</b></button><button id="cases">多版复核 <b id="caseCount">–</b></button><button id="history">验收记录</button><button id="returns">退回追踪 <b id="failCount">–</b></button><button id="monitor">实时进度</button></nav>
  <button id="run" title="查看实时进度"><i id="light"></i><span id="runText">正在连接</span><span data-icon="pulse"></span></button>
 </header>
-<button id="strip" title="展开实时进度">正在获取任务状态…</button>
+<div id="modeBar">
+ <button id="strip" title="展开实时进度">正在获取任务状态…</button>
+ <a id="rulesLink" href="#learning" hidden>评审复盘 ›</a>
+ <button id="pauseBtn" disabled><span aria-hidden="true"></span><b id="pauseLabel">连接中</b></button>
+</div>
 <section id="caseView" hidden>
  <aside>
   <button id="groupTab">待复核组<span>待选版</span></button>
@@ -22,12 +26,12 @@
 </section>
 <section id="liveView" hidden>
  <div class="monitorWrap">
-  <div class="line"><div><h1>实时进度</h1><small id="stamp"></small></div><div class="row"><a class="link" href="/export.json">导出记录</a><button class="border" id="pauseBtn">暂停队列</button></div></div>
+  <div class="line"><div><h1>实时进度</h1><small id="stamp"></small></div><div class="row"><a class="link" href="/export.json">导出记录</a></div></div>
   <div id="metrics"></div>
   <div class="liveGrid">
    <div><section class="block"><h2>正在生成 <small id="gpuLine"></small></h2><div id="generating"></div></section>
     <section class="block"><h2>正在评审 <small id="critics"></small></h2><div id="judging"></div><div id="reviewLearning"></div></section>
-    <section class="block"><h2>等待生成 <small>按当前优先级预览，调度时会轮换</small></h2><div id="upNext"></div></section>
+    <section class="block"><h2>等待生成 <small id="queueHint">按当前优先级预览，调度时会轮换</small></h2><div id="upNext"></div></section>
     <section class="block"><h2>等待初审</h2><div id="reviewNext"></div></section>
     <section class="block"><h2>冷却与异常</h2><div id="caution"></div></section>
    </div>
@@ -72,7 +76,7 @@
     <div id="historyInfo" hidden></div>
     <div class="actions" id="actions">
      <button id="skip">稍后处理</button>
-     <button id="reject" class="border"><span data-icon="undo"></span>退回修改</button>
+     <button id="reject" class="border"><span data-icon="undo"></span><span id="rejectText">退回修改</span></button>
      <button id="approve" class="primary"><span data-icon="check"></span><span id="approveText">通过锚点</span></button>
     </div>
    </footer>
@@ -83,14 +87,14 @@
  <div class="dialogTitle"><h2>整组退回</h2><button data-close aria-label="关闭" data-icon="close"></button></div>
  <div class="pad"><p id="directionFor"></p>
   <textarea id="direction" aria-label="修改方向" placeholder="最需要改哪里？哪些细节可以保留？例如，眉毛无需一高一低，嘴角放松些，让人一眼能读出疑惑。" rows="5" maxlength="500"></textarea>
-  <small>按你的方向重新检查最新图，更新评审规则，只重绘这一组。再次存疑或满三版时请你再选。</small>
+  <small id="redirectHelp">按你的方向重新检查最新图，更新评审规则，只重绘这一组。再次存疑或满三版时请你再选。</small>
   <div class="actions"><button data-close>取消</button><button class="primary" id="sendDirection" disabled>提交方向并重绘</button></div></div>
 </dialog>
 <dialog id="feedback">
  <div class="dialogTitle"><h2>退回修改</h2><button data-close aria-label="关闭" data-icon="close"></button></div>
  <div class="pad"><p id="feedbackFor"></p><div id="chips"></div>
  <textarea id="reason" placeholder="指出具体位置和问题，例如：原图的墨镜戴在头顶，锚点却画在眼前。" maxlength="500" rows="4"></textarea>
- <small>原因会用于本张重绘，并提醒评审员复查同类问题。</small>
+ <small id="feedbackHelp">原因会用于本张重绘，并提醒评审员复查同类问题。</small>
  <div class="actions"><button data-close>取消</button><button class="primary" id="send" disabled>提交并重绘</button></div></div>
 </dialog>
 <dialog id="panel"><div class="dialogTitle"><h2 id="panelTitle"></h2><button data-close data-icon="close" aria-label="关闭"></button></div><div id="content" class="pad"></div></dialog>

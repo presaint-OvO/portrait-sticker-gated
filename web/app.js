@@ -17,6 +17,7 @@ const make = (tag,s,cls='') => {
 }
 const esc = s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
 let state, current, items=[], historyMode=false, filter='all', selected=null, busy=false, loaded=false
+let switching=false, modeRevision=0
 let seq=0, req=0, toastTimer, panelMode='', listKey='', pageSize=80
 function toast(s){
   clearTimeout(toastTimer)
@@ -29,6 +30,30 @@ async function api(path, params){
   const data=await response.json()
   if(!response.ok) throw Error(data.error||'请求失败')
   return data
+}
+function setGenerationMode(paused){
+  if(!state)return
+  const changed=state.paused!==paused||$('modeBar').dataset.mode!==(paused?'rules':'running')
+  state.paused=paused
+  $('modeBar').dataset.mode=paused?'rules':'running'
+  $('pauseBtn').disabled=switching
+  $('rulesLink').hidden=!paused
+  $('light').className=state.online&&!paused?'':'off'
+  txt('runText',!state.online?'后台离线':paused?'生成已暂停':'管线运行中')
+  if(!changed)return
+  txt('pauseLabel',paused?'恢复生成':'暂停生成')
+  $('pauseBtn').title=paused?'恢复自动初审、生成和积压的重绘任务':'暂停新图及重绘，保留人工验收和评审规则校准'
+  txt('rejectText',paused?'退回并反馈':'退回修改')
+  txt('send',paused?'提交反馈':'提交并重绘')
+  txt('sendDirection',paused?'提交修改方向':'提交方向并重绘')
+  const note='当前只根据反馈调整评审规则。恢复生成后才会修改此图的提示词并重绘。'
+  txt('feedbackHelp',paused?note:'原因会用于本张重绘，并提醒评审员复查同类问题。')
+  txt('redirectHelp',paused?note:'按你的方向重新检查最新图，更新评审规则，只重绘这一组。再次存疑或满三版时请你再选。')
+  if(current)showApproval(current)
+  if(typeof updatePick==='function'&&!$('caseView').hidden)updatePick()
+}
+function showApproval(r){
+  txt('approveText',r.kind!=='neutral'?'通过表情':state.paused?'通过锚点':'通过并生成 15 个表情')
 }
 function drawList(){
   const key=historyMode+':'+filter+':'+items.map(r=>r.id).join()+':'+pageSize
@@ -66,8 +91,7 @@ async function refresh(){
     if(n!==req) return
     state=s
     txt('count',s.pending.length)
-    $('light').className=s.online&&!s.paused?'':'off'
-    txt('runText',!s.online?'后台离线':s.paused?'队列已暂停':'管线运行中')
+    setGenerationMode(s.paused)
     const approved=s.counts.a_approved||0
     txt('progress',approved+' / '+s.total)
     $('bar').max=s.total||1
@@ -151,7 +175,7 @@ async function select(id,scroll=true){
     $('actions').hidden=historyMode
     $('historyInfo').hidden=!historyMode
     txt('historyInfo',r.decision==='accept'?'已通过':'已退回 · '+r.reason)
-    txt('approveText',a?'通过并生成 15 个表情':'通过表情')
+    showApproval(r)
     await Promise.all([$('original').decode(),$('candidate').decode()])
     if(n===seq){loaded=true;lockActions()}
   }catch(e){
@@ -224,13 +248,14 @@ async function decide(r,action,reason=''){
   const next=items[(items.findIndex(v=>v.id===selected)+1)%items.length]?.id
   busy=true;lockActions()
   try{
-    await api('/api/decide',{id:r.id,digest:r.digest,action,reason})
+    const {paused}=await api('/api/decide',{id:r.id,digest:r.digest,action,reason})
     $('feedback').close()
-    toast(action==='reject'?'已记录原因，正在安排单图修复':r.kind==='neutral'?'已通过，15 个表情已排队':'表情已通过')
+    if(action==='reject')toast(paused?'已记录反馈，仅校准评审规则':'已记录原因，正在安排单图修复')
+    else toast(r.kind!=='neutral'?'表情已通过':paused?'已通过锚点，恢复后再生成表情':'已通过，15 个表情已排队')
     if(next!==r.id&&selected===r.id) select(next)
     else {selected=null;loaded=false}
   }catch(e){$('feedback').close();toast(e.message)}
-  finally{await refresh();busy=false;lockActions()}
+  finally{await refresh();busy=false;lockActions();pollLive()}
 }
 $('approve').onclick=()=>decide(current,'accept')
 $('send').onclick=()=>decide(rejected,'reject',$('reason').value.trim())

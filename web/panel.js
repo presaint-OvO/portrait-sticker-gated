@@ -18,7 +18,7 @@ function panelList(){
     learningKey=learn
     $('learnCount').textContent=state.learning.length
     $('learnList').innerHTML=state.learning.map(x=>'<section class="block"><h3>'+esc(titleOf(x))+
-      ' <span class="tag '+(x.action==='accept'?'ok':'red')+'">'+(x.action==='accept'?'人工选回':'全部退回')+'</span></h3>'+
+      ' <span class="tag '+(x.action==='accept'?'ok':'red')+'">'+(x.action==='accept'?'人工选回':x.action==='reject'?'单图退回':'全部退回')+'</span></h3>'+
       '<p>原判断 · '+esc(x.evidence)+'</p>'+(x.direction?'<p>修改方向 · '+esc(x.direction)+'</p>':'')+
       (x.analysis?'<p>复盘 · '+esc(x.analysis)+'</p>':'')+
       '<p class="ruleText">'+(x.lesson?'后续评审 · '+esc(x.lesson):x.error?'视觉复盘暂未完成，后台会重试。':'正在提炼本次评审规则…')+'</p>'+
@@ -78,7 +78,7 @@ function updatePick(){
   const item=state.panels.find(x=>x.id===pickId)
   $('selectPass').disabled=resolving||!v
   $('noChoice').disabled=resolving||!pickData
-  txt('selectPass',v?'通过 V'+v.rev+(v.parent?'':' 并生成 15 个表情'):'选中一版后通过')
+  txt('selectPass',v?'通过 V'+v.rev+(v.parent||state.paused?'':' 并生成 15 个表情'):'选中一版后通过')
   txt('pickHint',v?titleOf(v):item?item.pid+' · '+labelOf(item)+'　请选择一版':'')
   for(const b of $('caseGallery').querySelectorAll('[data-select]')){
     const on=Number(b.dataset.select)===pickVersion
@@ -120,11 +120,12 @@ async function resolvePanel(head,v,action,direction=''){
   $('sendDirection').disabled=true
   updatePick()
   try{
-    await api('/api/resolve',{head,id:v.id,digest:v.digest,action,direction})
+    const {paused}=await api('/api/resolve',{head,id:v.id,digest:v.digest,action,direction})
     $('redirect').close()
-    toast(action==='redirect'?'已提交修改方向，开始复核并重绘本组':v.parent?'已通过 V'+v.rev:'已通过锚点 V'+v.rev+'，15 个表情已排队')
+    if(action==='redirect')toast(paused?'已记录修改方向，仅校准评审规则':'已提交修改方向，开始复核并重绘本组')
+    else toast(v.parent?'已通过 V'+v.rev:'已通过锚点 V'+v.rev+(paused?'，恢复后再生成表情':'，15 个表情已排队'))
     await refresh()
     if(page==='cases'&&head===pickId)showCase(null)
   }catch(e){toast(e.message);$('redirect').close();await refresh()}
-  finally{resolving=false;updatePick();panelList()}
+  finally{resolving=false;updatePick();panelList();pollLive()}
 }

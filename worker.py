@@ -90,7 +90,9 @@ def inputs(store, r):
                             ORDER BY rev DESC LIMIT 4""", (r["pid"], r["kind"], r["rev"])).fetchall()
     history = [dict(human=row["reason"], last_fix=json.loads(row["repair"])["review"]["fix"])
                for row in past if row["repair"]]
+    saved = json.loads(r["repair"] or "{}")
     return dict(key=f'{r["pid"]}/{r["kind"]}/v{r["rev"]}', kind=r["kind"], human=r["reason"],
+                calibrated_rule=saved["review"]["lesson"] if saved.get("rules_only") else None,
                 previous_verdict=json.loads(r["verdict"]) if r["reason"] and r["verdict"] else None,
                 prior=history, target=EMOTIONS[r["kind"]]["prompt"] if anchor else "neutral",
                 images=[photo, anchor, candidate] if anchor else [photo, candidate])
@@ -105,6 +107,15 @@ def assess(store, jobs):
             logging.exception("Reading %s", r["id"])
             store.error(r, False, exc)
     if not batch:
+        return
+    if batch[0][0].get("rules_only"):
+        # Feedback claims are singletons. Never call the prompt repair model here.
+        if len(batch)!=1:
+            raise ValueError("Expected a single human decision")
+        r, data = batch[0]
+        result = judge.learn_rule(data, data["previous_verdict"], store.home / "scratch", rejected=True)
+        store.calibrated(r, result)
+        logging.info("Calibrated %s from human feedback", data["key"])
         return
     feedback = store.feedback(batch[0][0]["kind"] == "neutral", [r["kind"] for r,_ in batch])
     result, version, spec = judge.review([data for _, data in batch], feedback, store.home / "scratch")
@@ -146,8 +157,6 @@ def loop(store, render_mode, stop, expressions_only=False):
 
 def learn_one(store):
     with store.connect(False) as c:
-        if store.paused(c):
-            return False
         row = c.execute("""SELECT j.*,s.photo_digest,p.head,p.failures FROM panels p
                        JOIN jobs j ON j.id=p.chosen JOIN people s ON s.pid=j.pid
                        WHERE p.action='accept' AND p.lesson IS NULL AND p.due<=unixepoch()
@@ -255,7 +264,7 @@ if __name__ == "__main__":
         with storage.lock(s.home / "worker.lock"):
             signal, threads = start(s)
             with s.connect() as conn:
-                conn.execute("INSERT OR REPLACE INTO settings VALUES('engine','panel-v3')")
+                conn.execute("INSERT OR REPLACE INTO settings VALUES('engine','calibration-v4')")
             while not signal.is_set():
                 with s.connect() as conn:
                     conn.execute("INSERT OR REPLACE INTO settings VALUES('heartbeat',unixepoch())")
