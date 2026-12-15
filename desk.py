@@ -1,5 +1,6 @@
 """Loopback-only acceptance UI. Jobs keep running when the browser closes."""
 import argparse
+import policy
 from collections import Counter
 import io
 import json
@@ -35,6 +36,16 @@ def summary(store):
         panels = rows("""SELECT j.id,j.pid,j.kind,j.rev,p.cause,p.opened
                        FROM panels p JOIN jobs j ON j.id=p.head
                        WHERE j.state='panel' AND p.action IS NULL ORDER BY p.opened,j.id""")
+        for panel in panels:
+            panel["failures"]=store.failures(c,panel)
+        policies=policy.list_all(c)
+        rechecks=dict(c.execute("""SELECT count(*) total,count(completed) done,
+            count(CASE WHEN completed IS NULL AND state='reviewing' THEN 1 END) active,
+            count(CASE WHEN completed IS NULL AND state='blocked' THEN 1 END) blocked,
+            count(CASE WHEN json_extract(result,'$.verdict')='pass' THEN 1 END) passed
+            FROM rechecks JOIN jobs ON jobs.id=rechecks.job WHERE source='migration'""").fetchone())
+        fresh=dict(c.execute("""SELECT CASE WHEN kind='neutral' THEN 'anchor' ELSE 'expression' END,count(*)
+                           FROM jobs WHERE state='review' AND verdict IS NULL GROUP BY kind='neutral'"""))
         deferred = dict(c.execute("SELECT action,count(*) FROM deferred GROUP BY action"))
         learning = rows("""SELECT p.head,j.id,j.pid,j.kind,j.rev,p.action,p.direction,p.analysis,p.lesson,
                          p.error,p.decided,json_extract(j.verdict,'$.evidence') evidence
@@ -59,7 +70,7 @@ def summary(store):
                        FROM jobs WHERE state='rejected' ORDER BY updated DESC,id DESC LIMIT 12""")
         decisions = dict(c.execute("SELECT decision,count(*) FROM jobs WHERE decision IS NOT NULL GROUP BY decision"))
         return dict(total=total, waiting=waiting or 0, states=states, counts=counts, labels=LABELS,
-                    panels=panels,learning=learning,deferred=deferred,
+                    panels=panels,learning=learning,deferred=deferred,policies=policies,rechecks=rechecks,fresh=fresh,
                     decisions=decisions, paused=store.paused(c), active=active, attention=attention,
                     online=bool(hb and time.time() - int(hb[0]) < 25), pending=pending, recent=recent, fixes=fixes)
 
@@ -114,6 +125,7 @@ def trail(store,jid):
                 FROM jobs WHERE pid=? AND state!='parked' ORDER BY id""",(focus["pid"],))]
         audits=[dict(r) for r in c.execute("""SELECT p.* FROM panels p JOIN jobs j ON p.head=j.id
                       WHERE j.pid=? AND j.kind=? ORDER BY p.opened,p.head""",(focus["pid"],focus["kind"]))]
+        failures=store.failures(c,focus)
         versions=[]
         for record in c.execute("""SELECT * FROM jobs WHERE pid=? AND kind=? AND state!='parked' ORDER BY rev""",
                                 (focus["pid"],focus["kind"])):
@@ -121,10 +133,12 @@ def trail(store,jid):
             for key in ("verdict","repair"):
                 if row[key]:
                     row[key]=json.loads(row[key])
+            row["checks"]=[dict(x,previous=json.loads(x["previous"])) for x in c.execute(
+                "SELECT source,previous,started,completed FROM rechecks WHERE job=? ORDER BY id",(row["id"],))]
             versions.append(row)
     if focus["state"]=="parked":
         raise Conflict("该草稿尚未生成")
-    return {"focus":jid,"pid":focus["pid"],"kind":focus["kind"],"family":family,"versions":versions,"audits":audits}
+    return {"focus":jid,"pid":focus["pid"],"kind":focus["kind"],"family":family,"versions":versions,"audits":audits,"failures":failures}
 
 
 def verified(store, r):
@@ -162,7 +176,9 @@ def export(store):
                 if row[k]:
                     row[k] = json.loads(row[k])
         return dict(jobs=items, specs=dict(c.execute("SELECT * FROM specs")),
-                    panels=[dict(r) for r in c.execute("SELECT * FROM panels")])
+                    panels=[dict(r) for r in c.execute("SELECT * FROM panels")],policies=policy.list_all(c),
+                    choices=[dict(r) for r in c.execute("SELECT * FROM choices")],
+                    rechecks=[dict(r) for r in c.execute("SELECT * FROM rechecks")])
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -201,6 +217,10 @@ class Handler(BaseHTTPRequestHandler):
                 paused = store.decide(int(d["id"]), d["digest"], d["action"], d.get("reason", ""))
             elif path == "/api/resolve":
                 paused = store.resolve(int(d["head"]),int(d["id"]),d["digest"],d["action"],d.get("direction",""))
+            elif path == "/api/policy":
+                with store.connect() as c:
+                    policy.choose(c,d["key"],d["choice"],d["revision"])
+                    paused=store.paused(c)
             elif path == "/api/control":
                 paused = store.control(d["action"], d.get("id"))
             else:

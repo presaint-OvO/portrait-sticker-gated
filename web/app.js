@@ -48,7 +48,7 @@ function setGenerationMode(paused){
   txt('sendDirection',paused?'提交修改方向':'提交方向并重绘')
   const note='当前只根据反馈调整评审规则。恢复生成后才会修改此图的提示词并重绘。'
   txt('feedbackHelp',paused?note:'原因会用于本张重绘，并提醒评审员复查同类问题。')
-  txt('redirectHelp',paused?note:'按你的方向重新检查最新图，更新评审规则，只重绘这一组。再次存疑或满三版时请你再选。')
+  txt('redirectHelp',paused?note:'按你的方向重绘本组。累计驳回数保留，下一版再次被 Agent 驳回时会回到这里。')
   if(current)showApproval(current)
   if(typeof updatePick==='function'&&!$('caseView').hidden)updatePick()
 }

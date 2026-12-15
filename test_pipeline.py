@@ -15,6 +15,9 @@ from PIL import Image
 import bundle
 import desk
 import judge
+import policy
+
+MINOR=dict(level="minor",topic="",title="",baseline="",why="")
 import priority
 import review_assist
 import worker
@@ -25,7 +28,7 @@ from store import Store, Conflict, EMOTIONS, TEMPLATE, sha, pack, LEGACY, repair
 
 def review(r, ok=True, fix="Keep the original short hair and red jacket."):
     return dict(key=f'{r["pid"]}/{r["kind"]}/v{r["rev"]}', verdict="pass" if ok else "fail",
-                evidence="短发，红色外套", inherited="", issues=[] if ok else ["identity"], lesson="", fix="" if ok else fix)
+                evidence="短发，红色外套", inherited="", delta=MINOR, issues=[] if ok else ["identity"], lesson="", fix="" if ok else fix)
 
 
 class GateTest(unittest.TestCase):
@@ -128,12 +131,12 @@ class GateTest(unittest.TestCase):
         s.control("pause")
         s.decide(r["id"],r["digest"],"reject","头发太长")
         job=s.claim(False)[0]
-        out={"analysis":"过长","lesson":"核对头发是否超过衣领"}
+        out={"delta":MINOR,"analysis":"过长","lesson":"核对头发是否超过衣领"}
         with patch.object(judge,"invoke",return_value=out) as call, patch.object(judge,"review") as review_call:
             worker.assess(s,[job])
             review_call.assert_not_called()
             self.assertIn("头发太长",call.call_args.args[1])
-            self.assertEqual(set(call.call_args.args[2]["properties"]),{"analysis","lesson"})
+            self.assertEqual(set(call.call_args.args[2]["properties"]),{"analysis","lesson","delta"})
         self.assertFalse(s.claim(False))
         self.assertEqual(len(desk.export(s)["jobs"]),1)
         self.assertEqual(s.get(job["id"])["prompt"],r["prompt"])
@@ -151,28 +154,28 @@ class GateTest(unittest.TestCase):
         self.assertEqual(s.claim(True)[0]["rev"],2)
 
     def test_pause_allows_panel_reconsideration(self):
-        chosen,_,head=self.three_versions()
+        chosen,_,head=self.five_versions()
         s=self.s
         s.control("pause")
         s.resolve(head["id"],chosen["id"],chosen["digest"],"accept")
-        with patch.object(judge,"invoke",return_value={"analysis":"过严","lesson":"小幅色差不拦截"}):
+        with patch.object(judge,"invoke",return_value={"delta":MINOR,"analysis":"过严","lesson":"小幅色差不拦截"}):
             self.assertTrue(worker.learn_one(s))
         self.assertIn("小幅色差",s.feedback(True,["neutral"])[0]["relaxed"])
         self.assertFalse(s.claim(True))
-        self.assertEqual(len(desk.export(s)["jobs"]),3)
+        self.assertEqual(len(desk.export(s)["jobs"]),5)
         s.control("resume")
         self.assertEqual(desk.summary(s)["counts"]["e_queued"],15)
 
     def test_pause_round_feedback_calibrates_once_before_any_new_revision(self):
-        _,_,h=self.three_versions()
+        _,_,h=self.five_versions()
         s=self.s
         s.control("pause")
         s.resolve(h["id"],h["id"],h["digest"],"redirect","发型覆盖范围需要检查")
-        with patch.object(judge,'invoke',return_value={"analysis":"发型偏差","lesson":"核对覆盖范围"}):
+        with patch.object(judge,'invoke',return_value={"delta":MINOR,"analysis":"发型偏差","lesson":"核对覆盖范围"}):
             worker.assess(s,s.claim(False))
         self.assertFalse(s.claim(False))
         self.assertFalse(s.claim(True))
-        self.assertEqual(len(desk.trail(s,h["id"])["versions"]),3)
+        self.assertEqual(len(desk.trail(s,h["id"])["versions"]),5)
         self.assertEqual(desk.summary(s)["learning"][0]["lesson"],"核对覆盖范围")
         self.assertEqual(monitor.live(s,monitor.QueueMonitor())["learning"],0)
         s.control("resume")
@@ -180,17 +183,17 @@ class GateTest(unittest.TestCase):
         self.assertEqual(r["id"],h["id"])
         s.reviewed(r,dict(review(r,False),issues=["human"],lesson="修复提示"),"r","a")
         self.assertEqual(desk.summary(s)["learning"][0]["lesson"],"核对覆盖范围")
-        self.assertEqual(s.claim(True)[0]["rev"],4)
+        self.assertEqual(s.claim(True)[0]["rev"],6)
 
     def test_paused_panel_direction_can_resume_during_learning(self):
-        _,_,h=self.three_versions()
+        _,_,h=self.five_versions()
         s=self.s
         s.control("pause")
         s.resolve(h["id"],h["id"],h["digest"],"redirect","保留刘海")
         r=s.claim(False)[0]
         self.assertTrue(r["rules_only"])
         s.control("resume")
-        s.calibrated(r,{"analysis":"发型有偏差","lesson":"核对刘海"})
+        s.calibrated(r,{"delta":MINOR,"analysis":"发型有偏差","lesson":"核对刘海"})
         self.assertEqual(desk.summary(s)["learning"][0]["lesson"],"核对刘海")
         self.assertEqual(s.claim(False)[0]["id"],h["id"])
         self.assertFalse(desk.summary(s)["deferred"])
@@ -240,7 +243,7 @@ class GateTest(unittest.TestCase):
         self.assertRaises(ValueError, self.s.decide, r["id"], r["digest"], "reject", "  ")
         self.s.decide(r["id"], r["digest"], "reject", "刘海错误")
         self.assertFalse(self.s.claim(True))
-        self.assertEqual(self.s.feedback(True)[0]["reason"], "刘海错误")
+        self.assertFalse(self.s.feedback(True))
         self.assertEqual(self.s.feedback(False), [])
         again = self.s.claim(False)[0]
         self.assertEqual(worker.inputs(self.s, again)["human"], "刘海错误")
@@ -330,42 +333,42 @@ class GateTest(unittest.TestCase):
             self.assertRaises(ValueError, judge.validate, [data], {"reviews":payload})
         self.assertRaises(ValueError, judge.validate, [dict(data,human="错")], {"reviews":[v]})
 
-    def three_versions(self, last_pass=False):
+    def five_versions(self):
         attempts=[]
-        for i in range(3):
+        for i in range(5):
             r = self.generate()
-            self.s.reviewed(r, review(r,last_pass and i==2,f"Retain the exact short black fringe, variation {i}"), "v1","a")
+            self.s.reviewed(r, review(r,False,f"Retain the exact short black fringe, variation {i}"), "v1","a")
             attempts.append(r)
         self.assertFalse(self.s.claim(True))
         self.assertFalse(desk.summary(self.s)["pending"])
         self.assertEqual(len(desk.summary(self.s)["panels"]),1)
-        return attempts
+        return attempts[0],attempts[1],attempts[-1]
 
     def test_panel_atomic_select_old_anchor_and_learn(self):
-        chosen,_,h=self.three_versions(True)
+        chosen,_,h=self.five_versions()
         s=self.s
-        self.assertEqual(desk.summary(s)["panels"][0]["cause"],"limit")
+        self.assertEqual(desk.summary(s)["panels"][0]["cause"],"fails")
         self.assertRaises(Conflict,s.decide,h["id"],h["digest"],"accept")
         self.assertRaises(Conflict,s.resolve,h["id"],chosen["id"],"bad","accept")
         s.resolve(h["id"],chosen["id"],chosen["digest"],"accept")
         self.assertRaises(Conflict,s.resolve,h["id"],h["id"],h["digest"],"accept")
         self.assertEqual(desk.visible(s,chosen["id"])["decision"],"accept")
-        self.assertEqual(s.get(h["id"])["state"],"archived")
+        self.assertEqual(s.get(h["id"])["state"],"rejected")
         self.assertEqual(json.loads(s.get(chosen["id"])["verdict"])["verdict"],"fail")
         with s.connect(False) as c:
             self.assertEqual(c.execute("SELECT count(*) FROM jobs WHERE parent=?",(chosen["id"],)).fetchone()[0],15)
         self.assertEqual(bundle.bundle(s,s.home/'actual.zip',15,accepted_only=True),1)
         self.assertEqual(s.feedback(False,["happy"]),[])
-        self.assertIn("短发",s.feedback(True,["neutral"])[0]["relaxed"])
-        with patch.object(judge,'invoke',return_value={"analysis":"不影响辨认","lesson":"小幅发色差异允许，发型变化仍拒绝"}) as call:
+        self.assertFalse(s.feedback(True,["neutral"]))
+        with patch.object(judge,'invoke',return_value={"delta":MINOR,"analysis":"不影响辨认","lesson":"小幅发色差异允许，发型变化仍拒绝"}) as call:
             self.assertTrue(worker.learn_one(s))
             self.assertEqual(call.call_args.args[0][0]["images"][-1],s.image(chosen))
             self.assertFalse(worker.learn_one(s))
         self.assertIn("发色差异",s.feedback(True,["neutral"])[0]["relaxed"])
         self.assertIn("不影响",desk.summary(s)["learning"][0]["analysis"])
 
-    def test_redirect_updates_only_current_chain_and_resets_limit(self):
-        first,_,h=self.three_versions()
+    def test_redirect_updates_only_current_chain_and_preserves_cumulative_limit(self):
+        first,_,h=self.five_versions()
         s=self.s
         self.assertRaises(ValueError,s.resolve,h["id"],h["id"],h["digest"],"redirect","  ")
         self.assertRaises(Conflict,s.resolve,h["id"],first["id"],first["digest"],"redirect","侧重点")
@@ -378,10 +381,10 @@ class GateTest(unittest.TestCase):
         s.reviewed(r,v,"rr","repair")
         self.assertIn("核对额前",str(s.feedback(True,["neutral"])))
         self.assertEqual(desk.summary(s)["learning"][0]["lesson"],v["lesson"])
-        for i in range(4,7):
+        for i in range(6,7):
             r=self.generate()
             self.assertEqual(r["rev"],i)
-            if i==4:self.assertIn("flat swept fringe",r["prompt"])
+            if i==6:self.assertIn("flat swept fringe",r["prompt"])
             s.reviewed(r,review(r,False,f"Keep hair visible, variation {i}"),"v","a")
         self.assertFalse(s.claim(True))
         self.assertEqual(desk.summary(s)["panels"][0]["rev"],6)
@@ -393,33 +396,39 @@ class GateTest(unittest.TestCase):
         unsure=dict(review(v),verdict="unsure",issues=["emotion"])
         judge.validate([worker.inputs(s,v)],{"reviews":[unsure]})
         s.reviewed(v,unsure,"v","e")
-        self.assertEqual(desk.summary(s)["panels"][0]["cause"],"unsure")
+        self.assertFalse(desk.summary(s)["panels"])
+        again=s.claim(False,rechecks_only=True)[0]
+        self.assertEqual(again["id"],v["id"])
+        self.assertEqual(worker.inputs(s,again)["recheck"],"unsure")
+        s.reviewed(again,review(v),"v2","e")
+        self.assertEqual(desk.summary(s)["pending"][0]["id"],v["id"])
         other=self.generate()
-        s.reviewed(other,unsure,"v","e")
         self.assertNotEqual(v["kind"],other["kind"])
         self.assertRaises(Conflict,s.resolve,v["id"],other["id"],other["digest"],"accept")
-        s.resolve(v["id"],v["id"],v["digest"],"accept")
         self.assertEqual(len(desk.trail(s,v["id"])["family"]),16)
         self.assertFalse(s.feedback(False,[other["kind"]]))
         self.assertEqual(s.get(a["id"])["state"],"approved")
         s.image(other).write_bytes(b"changed")
-        self.assertRaises(Conflict,s.resolve,other["id"],other["id"],other["digest"],"accept")
+        self.assertRaises(Conflict,s.reviewed,other,review(other),"v","e")
 
     def test_migrate_existing_retries_and_resume_draft(self):
-        first,_,h=self.three_versions()
         s=self.s
+        for i in range(3):
+            h=self.generate()
+            s.reviewed(h,review(h,False),"v","a")
         with s.connect() as c:
-            c.execute("DELETE FROM panels")
-            c.execute("UPDATE jobs SET state='rejected' WHERE id=?",(h["id"],))
-            c.execute("INSERT INTO jobs(pid,kind,rev,state,prompt) VALUES('p0001','neutral',4,'held','old')")
+            s.panel(c,h["id"],"limit")
+            c.execute("UPDATE jobs SET state='parked' WHERE rev=4")
         s.recover()
         s.recover()
-        self.assertEqual(len(desk.summary(s)["panels"]),1)
+        self.assertFalse(desk.summary(s)["panels"])
         self.assertFalse(s.claim(True))
-        self.assertEqual(len(desk.trail(s,first["id"])["versions"]),3)
-        s.resolve(h["id"],h["id"],h["digest"],"redirect","新方向")
-        r=s.claim(False)[0]
-        s.reviewed(r,dict(review(r,False,"New individual repair."),lesson="具体描述",issues=["human"]),"r","a")
+        self.assertEqual(len(desk.trail(s,h["id"])["versions"]),3)
+        self.assertRaises(Conflict,s.resolve,h["id"],h["id"],h["digest"],"accept")
+        r=s.claim(False,rechecks_only=True)[0]
+        s.reviewed(r,review(r,False,"New individual repair."),"r","a")
+        self.assertEqual(desk.trail(s,h["id"])["failures"],3)
+        self.assertEqual(desk.summary(s)["rechecks"]["done"],1)
         queued=s.claim(True)[0]
         self.assertEqual(queued["rev"],4)
         self.assertIn("New individual repair",queued["prompt"])
@@ -433,14 +442,155 @@ class GateTest(unittest.TestCase):
         s.reviewed(first,review(first,False),"x","a")
         second=self.generate()
         s.reviewed(second,review(second,False),"x","a")
-        self.assertEqual(desk.summary(s)["panels"][0]["cause"],"repeat")
-        self.assertFalse(s.claim(True))
+        self.assertFalse(desk.summary(s)["panels"])
+        self.assertEqual(s.claim(True)[0]["rev"],3)
         self.assertEqual(monitor.live(s,m)["rejected"],2)
         self.assertEqual(desk.rejected(s,{"who":["human"]})["total"],0)
         self.assertEqual(desk.rejected(s,{"who":["agent"],"pid":["0001"]})["total"],2)
-        self.assertEqual(len(desk.trail(s,first["id"])["versions"]),2)
+        self.assertEqual(len(desk.trail(s,first["id"])["versions"]),3)
         self.assertTrue(desk.comparison(s,desk.traceable(s,first["id"])))
         self.assertRaises(Conflict, s.decide,first["id"],first["digest"],"accept")
+
+    def test_pass_after_four_rejections_and_old_pass_recheck(self):
+        s=self.s
+        for i in range(4):
+            r=self.generate()
+            s.reviewed(r,review(r,False),"v","a")
+            self.assertFalse(desk.summary(s)["panels"])
+        h=self.generate()
+        s.reviewed(h,review(h),"v","a")
+        s.recover()
+        self.assertEqual(desk.summary(s)["pending"][0]["id"],h["id"])
+        with s.connect() as c:
+            s.panel(c,h["id"],"limit")
+        s.recover()
+        self.assertFalse(desk.summary(s)["pending"])
+        self.assertFalse(desk.summary(s)["panels"])
+        r=s.claim(False,rechecks_only=True)[0]
+        s.reviewed(r,review(r,False),"v2","b")
+        self.assertEqual(desk.summary(s)["panels"][0]["failures"],5)
+        self.assertEqual(desk.trail(s,h["id"])["versions"][-1]["checks"][0]["previous"]["verdict"],"pass")
+        s.resolve(h["id"],h["id"],h["digest"],"redirect","保留短发")
+        r=s.claim(False)[0]
+        s.reviewed(r,dict(review(r,False,"Fix short black hair."),issues=["human"],lesson="短发"),"r","a")
+        r=self.generate()
+        s.reviewed(r,review(r),"v","a")
+        s.recover()
+        self.assertEqual(desk.summary(s)["pending"][0]["rev"],6)
+        self.assertFalse(desk.summary(s)["panels"])
+        self.assertEqual(desk.trail(s,h["id"])["failures"],5)
+
+    def test_human_return_is_never_agent_failure(self):
+        s=self.s
+        r=self.generate()
+        s.reviewed(r,review(r),"v","a")
+        s.decide(r["id"],r["digest"],"reject","还需调整")
+        j=s.claim(False)[0]
+        s.reviewed(j,dict(review(j,False),lesson="检查发色",issues=["human"]),"r","a")
+        s.recover()
+        self.assertEqual(desk.trail(s,j["id"])["failures"],0)
+
+    def test_major_changes_wait_for_signed_choice_and_survive_restart(self):
+        s=self.s
+        r=self.generate()
+        s.reviewed(r,review(r),"v","a")
+        s.decide(r["id"],r["digest"],"reject","所有锚点都应该闭眼")
+        s.control("pause")
+        major=dict(level="major",topic="eyes",title="眼睛",baseline="睁眼",why="会改变姿态要求")
+        s.calibrated(s.claim(False)[0],dict(delta=major,analysis="眼睛",lesson="闭眼"))
+        self.assertFalse(s.feedback(True))
+        row=desk.summary(s)["policies"][0]
+        self.assertIsNone(row["choice"])
+        with s.connect() as c:
+            policy.choose(c,row["key"],"old",0)
+            self.assertRaises(ValueError,policy.choose,c,row["key"],"new",0)
+        self.assertEqual(s.feedback(True)[0]["selected"],"睁眼")
+        with s.connect() as c:
+            policy.choose(c,row["key"],"new",1)
+        s.recover()
+        self.assertTrue(desk.summary(s)["paused"])
+        self.assertIn(dict(kind="neutral",selected="闭眼"),s.feedback(True))
+        self.assertNotIn("闭眼",str(s.feedback(False,["happy"])))
+        self.assertEqual(len([x for x in desk.export(s)["choices"] if x["policy"]==row["key"]]),2)
+
+    def test_scoped_thinking_and_symbol_exceptions(self):
+        s=self.s
+        self.accept_anchor()
+        with s.connect() as c:
+            j=c.execute("SELECT * FROM jobs WHERE kind='thinking'").fetchone()
+            for key in policy.TOPICS:
+                policy.propose(c,j["id"],key,policy.TOPICS[key])
+                policy.choose(c,key,"new",0)
+        self.assertFalse(s.feedback(True))
+        self.assertEqual(len(s.feedback(False,["angry"])),1)
+        self.assertEqual(len(s.feedback(False,["frightened"])),2)
+        chosen=str(s.feedback(False,["thinking"]))
+        for check in ("右手托下巴","食指指嘴","3–4","小气泡","共边"):
+            self.assertIn(check,chosen)
+        self.assertNotIn("瞳孔",chosen)
+        repair=repair_prompt("thinking","REPLACE: Furrow brows and look up diagonally.",True)
+        self.assertNotIn("direct gaze",repair)
+        self.assertNotIn("hands out of view",repair)
+        self.assertIn("hands out of view",EMOTIONS["thinking"]["prompt"])
+        self.assertIn("hands out of view",repair_prompt("happy","REPLACE: Smile.",True))
+
+    def test_signed_policy_defaults_and_ui_override(self):
+        s=self.s
+        s.recover()
+        self.assertEqual(len(s.feedback(False,["thinking"])),3)
+        self.assertIn("纯灰白",str(s.feedback(True)))
+        self.assertNotIn("纯灰白",str(s.feedback(False,["thinking"])))
+        with s.connect() as c:
+            policy.choose(c,"gaze","old",1)
+        s.recover()
+        self.assertIn("专注正视",str(s.feedback(False,["thinking"])))
+        self.assertNotIn("右手托下巴",str(s.feedback(False,["thinking"])))
+
+    def test_second_unsure_retries_do_not_create_votes_or_panel(self):
+        s=self.s
+        r=self.generate()
+        unsure=dict(review(r),verdict="unsure",issues=["pose"])
+        s.reviewed(r,unsure,"v","e")
+        r=s.claim(False,rechecks_only=True)[0]
+        self.assertRaises(Conflict,s.reviewed,r,unsure,"v","e")
+        self.assertFalse(desk.summary(s)["panels"])
+        self.assertEqual(desk.trail(s,r["id"])["failures"],0)
+
+    def test_major_selected_anchor_is_not_learned_before_confirmation(self):
+        s=self.s
+        chosen,_,h=self.five_versions()
+        s.resolve(h["id"],chosen["id"],chosen["digest"],"accept")
+        proposal=dict(level="major",topic="hat",title="帽子",baseline="保留帽子",why="影响身份")
+        answer=dict(analysis="摘帽",lesson="允许摘帽",delta=proposal)
+        with patch.object(judge,"invoke",return_value=answer):
+            self.assertTrue(worker.learn_one(s))
+        self.assertNotIn("允许摘帽",str(s.feedback(True)))
+        proposal=desk.summary(s)["policies"][0]
+        self.assertEqual(proposal["examples"][0]["id"],chosen["id"])
+        self.assertIsNone(proposal["choice"])
+        self.assertEqual(s.get(chosen["id"])["state"],"approved")
+
+    def test_recheck_reverses_previous_fail_without_redrawing(self):
+        s=self.s
+        r=self.generate()
+        s.reviewed(r,review(r,False),"old","a")
+        with s.connect() as c:
+            s.panel(c,r["id"],"repeat")
+            c.execute("UPDATE jobs SET state='parked' WHERE rev=2")
+        s.recover()
+        s.control("pause")
+        self.assertFalse(s.claim(False,rechecks_only=True))
+        s.control("resume")
+        j=s.claim(False,rechecks_only=True)[0]
+        s.reviewed(j,review(j),"new","b")
+        self.assertFalse(s.claim(True))
+        self.assertEqual(s.get(r["id"])["state"],"pending")
+        self.assertIsNone(s.get(r["id"])["repair"])
+        trail=desk.trail(s,j["id"])
+        self.assertEqual(trail["versions"][0]["checks"][0]["previous"]["verdict"],"fail")
+        self.assertEqual(trail["failures"],1)
+        s.decide(j["id"],j["digest"],"accept")
+        self.assertEqual(desk.summary(s)["counts"]["e_queued"],15)
 
     def test_fused_graph_preserves_raw_and_cutout(self):
         graph={"17":{"inputs":{"images":["16",0]}}}
@@ -453,7 +603,7 @@ class GateTest(unittest.TestCase):
 
     def test_resolution_http_access_and_version_history(self):
         s=self.s
-        first,_,head=self.three_versions()
+        first,_,head=self.five_versions()
         server=desk.serve(s,0)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -465,9 +615,16 @@ class GateTest(unittest.TestCase):
             req=urllib.request.Request(url+path,None if body is None else pack(body).encode(),headers)
             with client.open(req,timeout=5) as response:
                 return response.read()
-        self.assertEqual(json.loads(request("/api/live"))["rejected"],3)
-        self.assertEqual(json.loads(request("/api/rejected?who=agent&pid=p0001"))["total"],3)
-        self.assertEqual(len(json.loads(request("/api/trail/1"))["versions"]),3)
+        with s.connect() as c:
+            policy.propose(c,first["id"],"demo",("neutral","样例","原规则","新规则","条件变化"))
+        choice=dict(key="demo",choice="new",revision=0)
+        self.assertRaises(urllib.error.HTTPError,request,"/api/policy",choice,"https://example.invalid")
+        self.assertTrue(json.loads(request("/api/policy",choice))["ok"])
+        self.assertRaises(urllib.error.HTTPError,request,"/api/policy",choice)
+        self.assertEqual(json.loads(request("/api/summary"))["policies"][0]["choice"],"new")
+        self.assertEqual(json.loads(request("/api/live"))["rejected"],5)
+        self.assertEqual(json.loads(request("/api/rejected?who=agent&pid=p0001"))["total"],5)
+        self.assertEqual(len(json.loads(request("/api/trail/1"))["versions"]),5)
         self.assertEqual(request("/candidate/1"),s.image(first).read_bytes())
         self.assertEqual(request("/source/1"),s.photo(first["pid"]).read_bytes())
         self.assertRaises(urllib.error.HTTPError,request,"/detail/1")
@@ -497,7 +654,7 @@ class GateTest(unittest.TestCase):
         self.assertIn("抠图",m.stage(self.s,item))
 
     def test_concurrent_choices_only_release_one_set(self):
-        a,b,h=self.three_versions()
+        a,b,h=self.five_versions()
         outcomes=[]
         def sign(r):
             try:

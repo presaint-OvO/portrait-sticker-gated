@@ -7,6 +7,7 @@ import time
 
 from PIL import Image, ImageOps
 import judge
+import policy
 import render
 from store import EMOTIONS, PROMPTS, read, sha
 
@@ -86,12 +87,16 @@ def inputs(store, r):
         raise ValueError("图片已变化")
     anchor = store.parent(r)
     with store.connect(False) as c:
+        learning = r["reason"] or r["decision"]=="accept"
+        topics = policy.topics(c,r["kind"]) if learning else []
+        active = policy.effective(c,not anchor,[r["kind"]]) if learning else []
         past = c.execute("""SELECT reason,repair FROM jobs WHERE pid=? AND kind=? AND rev<?
                             ORDER BY rev DESC LIMIT 4""", (r["pid"], r["kind"], r["rev"])).fetchall()
     history = [dict(human=row["reason"], last_fix=json.loads(row["repair"])["review"]["fix"])
                for row in past if row["repair"]]
     saved = json.loads(r["repair"] or "{}")
     return dict(key=f'{r["pid"]}/{r["kind"]}/v{r["rev"]}', kind=r["kind"], human=r["reason"],
+                recheck=dict(r).get("recheck"),topics=topics,active=active,
                 calibrated_rule=saved["review"]["lesson"] if saved.get("rules_only") else None,
                 previous_verdict=json.loads(r["verdict"]) if r["reason"] and r["verdict"] else None,
                 prior=history, target=EMOTIONS[r["kind"]]["prompt"] if anchor else "neutral",
@@ -129,7 +134,7 @@ def assess(store, jobs):
             store.error(r, False, exc)
 
 
-def loop(store, render_mode, stop, expressions_only=False):
+def loop(store, render_mode, stop, expressions_only=False, rechecks_only=False):
     while not stop.is_set():
         jobs = []
         try:
@@ -141,7 +146,7 @@ def loop(store, render_mode, stop, expressions_only=False):
                 if 0 < pending[0] < 3 and time.time()-pending[1] < 12 and not pending[2]:
                     stop.wait(2)
                     continue
-            jobs = store.claim(render_mode, size=4, expressions_only=expressions_only)
+            jobs = store.claim(render_mode, size=4, expressions_only=expressions_only, rechecks_only=rechecks_only)
             if not jobs:
                 stop.wait(2)
             elif render_mode:
@@ -167,6 +172,7 @@ def learn_one(store):
     try:
         out=judge.reconsider(inputs(store,row),json.loads(row['verdict']),store.home/'scratch')
         with store.connect() as c:
+            policy.learn(c,row,out,"relaxed")
             c.execute("""UPDATE panels SET analysis=?,lesson=?,error='' WHERE head=?""",
                       (out["analysis"],out["lesson"],row["head"]))
     except Exception as exc:
@@ -247,6 +253,7 @@ def start(store):
     threads = []
     for fn, args in [(loop, (store, True, stop)), (loop, (store, True, stop)),
                      (loop, (store, False, stop)), (loop, (store, False, stop, True)),
+                     (loop, (store, False, stop, False, True)),
                      (learning_loop,(store,stop)), (scan_loop, (store, stop)), (cache_loop, (store, stop))]:
         thread = threading.Thread(target=fn, args=args, daemon=True)
         thread.start()
@@ -264,7 +271,7 @@ if __name__ == "__main__":
         with storage.lock(s.home / "worker.lock"):
             signal, threads = start(s)
             with s.connect() as conn:
-                conn.execute("INSERT OR REPLACE INTO settings VALUES('engine','calibration-v4')")
+                conn.execute("INSERT OR REPLACE INTO settings VALUES('engine','five-v5')")
             while not signal.is_set():
                 with s.connect() as conn:
                     conn.execute("INSERT OR REPLACE INTO settings VALUES('heartbeat',unixepoch())")

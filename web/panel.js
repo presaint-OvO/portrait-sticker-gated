@@ -1,17 +1,55 @@
 // Separate from ordinary sign-off. A choice is always explicit, never preselected.
 let pickId=null, pickData=null, pickVersion=null, pickRequest=0, resolving=false, redirectTarget=null
 let caseKey='', learningKey=''
-const triggers={unsure:'初审存疑',limit:'多轮未定',repeat:'修改建议重复'}
+let policyKey=''
+const countLabel=x=>'Agent 驳回 '+x.failures+' 次'
+function checkHistory(r){
+  return (r.checks||[]).map(x=>{
+    const v=x.previous
+    const tag={fail:'驳回',pass:'通过',unsure:'存疑'}[v.verdict]
+    return '<details class="checkAudit"><summary>复评前 · '+tag+'　'+(x.completed?'已复评':'等待复评')+'</summary><p>'+esc(v.evidence)+'</p>'+(v.fix?'<p>原建议 · '+esc(v.fix)+'</p>':'')+'</details>'
+  }).join('')
+}
+function policyPreview(x){
+  if(x.choice||!x.examples.length)return ''
+  const first=x.examples[0]
+  function picture(route,label){
+    const src='/'+route+'/'+first.id
+    return '<button data-zoom="'+src+'"><img loading="lazy" src="'+src+'" alt="'+label+'"><span>'+label+'</span></button>'
+  }
+  return '<div class="rulePreview">'+picture('source','输入照片')+(first.kind==='neutral'?'':picture('anchor','已通过锚点'))+
+    picture('candidate',esc(titleOf(first)))+'</div>'
+}
+function renderPolicies(){
+  const rows=state.policies||[], pending=rows.filter(x=>!x.choice).length
+  txt('policyCount',pending?pending+' 待选':rows.length?'已确认':'暂无')
+  $('policyLink').hidden=!pending
+  txt('policyLink',pending+' 项策略待选 ›')
+  const r=state.rechecks
+  $('recheckMeter').innerHTML='<b>累计驳回 5 次才进多版复核</b><small>同一版只计一次。通过后正常验收。</small>'+
+    (r?.total?'<div>存量复评　'+r.done+' / '+r.total+'</div><progress value="'+r.done+'" max="'+r.total+'"></progress><small>'+
+    (r.active?r.active+' 张复评中 · ':'')+r.passed+' 张转待验收'+(r.blocked?' · '+r.blocked+' 张异常':'')+'</small>':'')
+  const key=JSON.stringify(rows)
+  if(policyKey===key)return
+  policyKey=key
+  $('policyList').innerHTML='<h1>评审策略选择</h1><p>差异较大的建议先沿用原规则。选择从下一批评审生效，可以改选，已签收的图片不变。</p>'+
+    rows.map(x=>{
+      const option=(v,label,text)=>'<button class="ruleOption" data-rule="'+esc(x.key)+'" data-revision="'+x.revision+'" data-choice="'+v+'" aria-pressed="'+(x.choice===v)+'" '+(x.choice===v?'disabled':'')+'><b>'+label+(x.choice===v?'　✓ 已选':'')+'</b><span>'+esc(text)+'</span></button>'
+      return '<section class="block"><h3>'+esc(x.title)+' <span class="tag '+(x.choice?'ok':'blue')+'">'+(x.choice?'已确认':'待选择')+'</span></h3><p>'+esc(x.scope==='expressions'?'全部表情':labelOf({kind:x.scope}))+' · '+esc(x.why)+'</p>'+policyPreview(x)+'<div class="rulePair">'+option('old','沿用原规则',x.baseline)+option('new','采用新规则',x.proposal)+'</div>'+
+        '<div class="ruleSources"><small>'+x.total+' 条相关反馈</small>'+x.examples.map(j=>'<button data-chain="'+j.id+'" title="查看版本链"><img src="/thumb/'+j.id+'" alt="">'+esc(titleOf(j))+' ›</button>').join('')+'</div></section>'
+    }).join('')+(rows.length?'':emptyRow('还没有需要选择的策略。'))
+}
 function panelList(){
   if(!state?.panels)return
   txt('caseCount',state.panels.length)
+  renderPolicies()
   if(page!=='cases')return
   const cases=state.panels
   const key=JSON.stringify([cases,pickId])
   if(key!==caseKey){
     caseKey=key
     $('caseList').innerHTML=cases.map(x=>'<button class="caseItem '+(pickId===x.id?'chosen':'')+'" data-head="'+x.id+'">'+
-      '<img src="/thumb/'+x.id+'" loading="lazy" alt=""><span><b>'+esc(x.pid)+' · '+esc(labelOf(x))+'</b><small>'+triggers[x.cause]+' · '+x.rev+' 版</small></span></button>').join('')||emptyRow('暂无待复核组')
+      '<img src="/thumb/'+x.id+'" loading="lazy" alt=""><span><b>'+esc(x.pid)+' · '+esc(labelOf(x))+'</b><small>'+countLabel(x)+' · '+x.rev+' 版</small></span></button>').join('')||emptyRow('暂无待复核组')
   }
   const learn=JSON.stringify(state.learning)
   if(learn!==learningKey){
@@ -21,7 +59,7 @@ function panelList(){
       ' <span class="tag '+(x.action==='accept'?'ok':'red')+'">'+(x.action==='accept'?'人工选回':x.action==='reject'?'单图退回':'全部退回')+'</span></h3>'+
       '<p>原判断 · '+esc(x.evidence)+'</p>'+(x.direction?'<p>修改方向 · '+esc(x.direction)+'</p>':'')+
       (x.analysis?'<p>复盘 · '+esc(x.analysis)+'</p>':'')+
-      '<p class="ruleText">'+(x.lesson?'后续评审 · '+esc(x.lesson):x.error?'视觉复盘暂未完成，后台会重试。':'正在提炼本次评审规则…')+'</p>'+
+      '<p class="ruleText">'+(x.lesson?'复盘建议 · '+esc(x.lesson):x.error?'视觉复盘暂未完成，后台会重试。':'正在提炼本次评审规则…')+'</p>'+
       '<button class="openHistory" data-chain="'+x.id+'">查看版本链 ›</button></section>').join('')||emptyRow('复核后，这里会保留原判断、人工意见和后续评审规则。')
   }
   if(pickId&&!cases.some(x=>x.id===pickId)&&!resolving){
@@ -31,23 +69,25 @@ function panelList(){
   }
   if(!pickId&&cases.length&&location.hash==='#cases'&&!resolving)showCase(cases[0].id)
 }
-function showCase(id,learn=false){
+function showCase(id,learn=false,policies=false){
   if(!state?.panels)return
   const item=state.panels.find(x=>x.id===id)||state.panels[0]
-  const target=learn?'learning':item?'pick-'+item.id:'cases'
+  const target=policies?'policies':learn?'learning':item?'pick-'+item.id:'cases'
   window.history.replaceState(null,'','#'+target)
-  $('caseGallery').hidden=learn
+  $('policyList').hidden=!policies
+  $('policyTab').classList.toggle('chosen',policies)
+  $('caseGallery').hidden=learn||policies
   $('learnList').hidden=!learn
-  $('caseFoot').hidden=learn||!item
+  $('caseFoot').hidden=learn||policies||!item
   $('learnTab').classList.toggle('chosen',learn)
-  $('groupTab').classList.toggle('chosen',!learn)
-  pickId=learn?null:item?.id
+  $('groupTab').classList.toggle('chosen',!learn&&!policies)
+  pickId=learn||policies?null:item?.id
   pickVersion=pickData=null
   panelList()
   const serial=++pickRequest
   $('caseMain').scrollTop=0
-  if(learn)return
-  $('caseGallery').innerHTML=emptyRow(item?'正在读取各版图片…':'没有待复核的图片。存疑或生成满三版的任务会自动出现在这里。')
+  if(learn||policies)return
+  $('caseGallery').innerHTML=emptyRow(item?'正在读取各版图片…':'没有待复核的图片。同一组累计被 Agent 驳回至少 5 次，且最新版仍被驳回时才进入这里。')
   updatePick()
   if(!item)return
   api('/api/trail/'+item.id).then(d=>{
@@ -64,11 +104,11 @@ function showCase(id,learn=false){
         '<button class="selectVersion" aria-pressed="false" data-select="'+v.id+'">选择 V'+v.rev+'</button>'+
         '<p>'+esc(reason)+'</p>'+(v.reason?'<p class="note">原初审 · '+esc(ai.evidence)+'</p>':'')+
         (v.repair?.review?.lesson?'<p class="note">复核重点 · '+esc(v.repair.review.lesson)+'</p>':'')+
-        (fix?'<details><summary>修改建议</summary><p>'+esc(fix.replace(/^REPLACE: /,''))+'</p></details>':'')+'</section>'
+        checkHistory(v)+(fix?'<details><summary>修改建议</summary><p>'+esc(fix.replace(/^REPLACE: /,''))+'</p></details>':'')+'</section>'
     }).join('')
     const ref=(label,path)=>'<button class="caseRef" data-zoom="/'+path+'/'+head.id+'"><img src="/'+path+'/'+head.id+'" alt="'+label+'"><small>'+label+'</small></button>'
     $('caseGallery').innerHTML='<div class="caseIntro"><div>'+ref('原图','source')+(head.parent?ref('锚点','anchor'):'')+'</div><div><h1>'+esc(head.pid)+' · '+esc(labelOf(head))+'</h1>'+
-      '<p>'+triggers[item.cause]+' · '+head.rev+' 版 · 已暂停本组重绘</p><button class="openHistory" data-chain="'+head.id+'">逐版对照与提示词 ›</button></div></div>'+
+      '<p>'+countLabel(item)+' · '+head.rev+' 版 · 已暂停本组重绘</p><button class="openHistory" data-chain="'+head.id+'">逐版对照与提示词 ›</button></div></div>'+
       '<div class="choices">'+cards+'</div>'
     updatePick()
   }).catch(e=>{if(serial===pickRequest)$('caseGallery').textContent=e.message})
@@ -99,6 +139,15 @@ $('caseView').onclick=async e=>{
     if(serial!==pickRequest)return
     pickVersion=pickVersion===id?null:id
     updatePick()
+  }
+  if(b.id==='policyTab')showCase(null,false,true)
+  if(b.dataset.rule){
+    b.disabled=true
+    try{
+      await api('/api/policy',{key:b.dataset.rule,choice:b.dataset.choice,revision:+b.dataset.revision})
+      toast('已保存，从下一批评审开始使用')
+    }catch(e){toast(e.message);b.disabled=false}
+    await refresh()
   }
   if(b.id==='learnTab')showCase(null,true)
   if(b.id==='groupTab')showCase(pickId)

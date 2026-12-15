@@ -93,10 +93,12 @@ def live(store, monitor):
         c.execute("BEGIN")
         def rows(sql, params=()):
             return [dict(r) for r in c.execute(sql,params)]
-        active=rows("""SELECT id,pid,kind,rev,state,updated,reason FROM jobs
+        active=rows("""SELECT id,pid,kind,rev,state,updated,reason,
+                EXISTS (SELECT 1 FROM rechecks WHERE job=jobs.id AND completed IS NULL) recheck FROM jobs
                        WHERE state IN ('rendering','reviewing') ORDER BY state,updated,id""")
         timeline=rows("""SELECT e.job AS id,j.pid,j.kind,j.rev,e.state,e.at,j.decision,j.decided,j.verdict IS NOT NULL AS ready,
-                    json_extract(j.repair,'$.rules_only') AS calibrated
+                    json_extract(j.repair,'$.rules_only') AS calibrated,
+                    EXISTS(SELECT 1 FROM rechecks k WHERE k.job=j.id AND k.started=e.at) recheck
                     FROM events e JOIN jobs j ON j.id=e.job
                     WHERE e.state IN ('pending','approved','rejected','blocked','held','review','panel')
                     AND NOT (j.state='panel' AND e.state IN ('pending','rejected'))
@@ -110,7 +112,8 @@ def live(store, monitor):
                       GROUP BY e.state""")
         totals=rows("""SELECT kind='neutral' AS anchor, count(*) AS total, sum(digest IS NOT NULL) AS done
                        FROM jobs WHERE rev=1 GROUP BY anchor""")
-        waiting=rows("""SELECT id,pid,kind,rev,updated,reason FROM jobs WHERE state='review'
+        waiting=rows("""SELECT id,pid,kind,rev,updated,reason,
+                EXISTS (SELECT 1 FROM rechecks WHERE job=jobs.id AND completed IS NULL) recheck FROM jobs WHERE state='review'
                     ORDER BY (reason!='') DESC,updated LIMIT 6""")
         held=rows("""SELECT id,pid,kind,rev,state,error,due FROM jobs
                   WHERE state IN ('held','blocked') OR (errors>0 AND state IN ('review','queued'))
@@ -124,7 +127,8 @@ def live(store, monitor):
                         WHERE p.action='accept' AND p.lesson IS NULL
                         AND json_extract(j.verdict,'$.verdict') IN ('fail','unsure')""").fetchone()[0]
     for j in active:
-        j["operation"]="根据反馈校准评审规则" if paused and j["reason"] else monitor.stage(store,j)
+        j["operation"]=("复评原图与当前版本" if j["recheck"] else
+                        "根据反馈校准评审规则" if paused and j["reason"] else monitor.stage(store,j))
     preview=[{k:r[k] for k in ("id","pid","kind","rev")} for r in store.claim(True,6,preview=True)]
     when, positions, total=monitor.snapshot
     return dict(now=now, active=active, queue=preview, waiting=waiting, attention=held,

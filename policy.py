@@ -1,0 +1,169 @@
+"""Only compatible, scoped lessons and explicit choices reach the critic."""
+import hashlib
+import re
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS policies(
+ key TEXT PRIMARY KEY, scope TEXT, title TEXT, baseline TEXT, proposal TEXT, why TEXT,
+ choice TEXT CHECK(choice IN ('old','new')), revision INTEGER DEFAULT 0, decided INTEGER);
+CREATE TABLE IF NOT EXISTS examples(
+ job INTEGER REFERENCES jobs(id), policy TEXT REFERENCES policies(key), PRIMARY KEY(job,policy));
+CREATE TABLE IF NOT EXISTS lessons(
+ job INTEGER PRIMARY KEY REFERENCES jobs(id), scope TEXT, field TEXT, lesson TEXT);
+CREATE TABLE IF NOT EXISTS choices(
+ policy TEXT REFERENCES policies(key), revision INTEGER, choice TEXT, at INTEGER DEFAULT (unixepoch()),
+ PRIMARY KEY(policy,revision));
+"""
+
+# User-selected expression criteria, persisted once and editable in the desk.
+TOPICS = {
+    "outline": ("expressions","外围符号的白边","整体边缘完整，明显破损或影响观感时退回。",
+                "逐个检查外围符号，均需完整贴纸白边，允许与主体共边。",
+                "星星、问号或爱心单独缺边时，即使主体完整也会退回。"),
+    "gaze": ("thinking","思考时的视线","专注正视加清晰思考气泡也可通过。",
+             "允许两种思考动作。① 视线斜向上。② 正视、眉头微皱，同时右手托下巴或食指指嘴。第二种允许相应的自然手部动作。","仅正视加气泡不够。思考允许指定手势，其他表情的手部限制不变。"),
+    "dots": ("thinking","思考气泡里的点","可辨认的思考气泡或点即可。",
+             "有大云状思考框时，框内要有 3–4 个黑点。没有大框时，允许约 3 个小气泡。","大云框不能留空。小气泡无需各自再加黑点。"),
+    "pupils": ("frightened","害怕时的瞳孔","以缩小的瞳孔作为惊恐特征之一。",
+               "恐惧感清楚时允许正常大小的瞳孔，仍拒绝重复、错位等结构错误。",
+               "睁大双眼但瞳孔未缩小的图也可以通过。"),
+}
+
+
+COLOR = ("neutral","特殊色彩与灰白照片","允许轻微色偏，黑白图仅核对看得清的差异。",
+         "先保留人物必要特征。特殊彩光、渐变或滤色优先保留原图的有趣配色，允许合理调整。纯灰白照片可以自然上色，不凭空断言真实色值。以合理、有趣、能认出人物为准。",
+         "只放宽色彩。发型轮廓、关键穿戴和其他显著特征仍按原规范核对，不能用好看的配色抵消身份变化。")
+
+
+def matches(kind, text):
+    if kind=="neutral":
+        return
+    if re.search("符号|星星|爱心|感叹号|问号",text) and re.search("贴纸|白边",text):
+        yield "outline"
+    if kind=="thinking":
+        if re.search("斜上|往上瞟|往上看",text):
+            yield "gaze"
+        if re.search("[3三].{0,4}[4四].{0,6}点",text):
+            yield "dots"
+    if kind=="frightened" and re.search("不需要.*瞳孔缩小|不用缩瞳|不必缩瞳",text):
+        yield "pupils"
+
+
+def propose(c, job, key, topic):
+    c.execute("""INSERT OR IGNORE INTO policies(key,scope,title,baseline,proposal,why)
+              VALUES(?,?,?,?,?,?)""",(key,*topic))
+    c.execute("INSERT OR IGNORE INTO examples VALUES(?,?)",(job,key))
+
+
+def bootstrap(c):
+    # Explicit user decisions dated 2026-12-15, including clean installs. Later
+    # revisions from the workbench always take precedence over these defaults.
+    if c.execute("INSERT OR IGNORE INTO settings VALUES('signed_expression_v1','1')").rowcount:
+        for key,topic in TOPICS.items():
+            c.execute("""INSERT OR IGNORE INTO policies(key,scope,title,baseline,proposal,why)
+                         VALUES(?,?,?,?,?,?)""",(key,*topic))
+            if c.execute("SELECT 1 FROM policies WHERE key=? AND revision=0",(key,)).fetchone():
+                choose(c,key,"new",0)
+    if c.execute("INSERT OR IGNORE INTO settings VALUES('signed_color_v1','1')").rowcount:
+        c.execute("""INSERT OR IGNORE INTO policies(key,scope,title,baseline,proposal,why)
+                     VALUES('color',?,?,?,?,?)""",COLOR)
+        if c.execute("SELECT 1 FROM policies WHERE key='color' AND revision=0").fetchone():
+            choose(c,"color","new",0)
+        for row in c.execute("""SELECT chosen FROM panels WHERE action='accept'
+                            AND lesson LIKE '%卷发改齐刘海%' AND lesson LIKE '%彩虹渐变%'"""):
+            c.execute("INSERT OR IGNORE INTO examples VALUES(?, 'color')",(row["chosen"],))
+        if c.execute("SELECT 1 FROM policies WHERE key='hair-outfit' AND revision=0").fetchone():
+            choose(c,"hair-outfit","old",0)
+    if not c.execute("INSERT OR IGNORE INTO settings VALUES('policy_v1','1')").rowcount:
+        return
+    for row in c.execute("""SELECT j.id,j.kind,j.reason,j.decision,p.lesson,
+                        json_extract(j.repair,'$.review.lesson') learned FROM jobs j
+                        LEFT JOIN panels p ON p.chosen=j.id AND p.action='accept'
+                        WHERE (j.decision='reject' OR p.lesson IS NOT NULL)
+                        AND NOT EXISTS(SELECT 1 FROM examples WHERE job=j.id)"""):
+        kind=row["kind"]
+        keys=list(matches(kind,row["reason"]))
+        if keys:
+            for key in keys:
+                propose(c,row["id"],key,TOPICS[key])
+            continue
+        # Retain compatible past examples. Do not generalize exceptional selections.
+        if row["lesson"]:
+            if kind=="neutral" and "卷发改齐刘海" in row["lesson"]:
+                # A signed color exception does not relax identity or wardrobe.
+                continue
+            elif kind!="thinking":
+                remember(c,row,"relaxed",row["lesson"])
+        elif row["learned"] and (kind=="neutral" or re.search("镜片|镜框|双瞳|两个瞳孔|五官异常|不明符号",row["reason"])):
+            remember(c,row,"reason",row["learned"])
+
+
+def remember(c,row,field,lesson):
+    if c.execute("SELECT 1 FROM examples WHERE job=?", (row["id"],)).fetchone():
+        return
+    c.execute("INSERT OR IGNORE INTO lessons VALUES(?,?,?,?)",(row["id"],row["kind"],field,lesson))
+
+
+def learn(c,row,result,field):
+    kind=row["kind"]
+    keys=list(matches(kind,row["reason"]))
+    delta=result.get("delta") or {}
+    for key in keys:
+        propose(c,row["id"],key,TOPICS[key])
+    level=delta.get("level")
+    if keys and level!="major":
+        return
+    key=delta.get("topic","")
+    if key:
+        known=c.execute("SELECT * FROM policies WHERE key=? AND scope IN (?,?)",
+                        (key,kind,kind if kind=="neutral" else "expressions")).fetchone()
+        if known:
+            c.execute("INSERT OR IGNORE INTO examples VALUES(?,?)",(row["id"],key))
+            return
+    if level=="major":
+        c.execute("DELETE FROM lessons WHERE job=?",(row["id"],))
+        title=delta["title"].strip()
+        key=hashlib.sha256((kind+"|"+(key or title)).encode()).hexdigest()[:16]
+        propose(c,row["id"],key,(kind,title,delta["baseline"],result["lesson"],delta["why"]))
+    elif level=="minor" and result["lesson"].strip():
+        remember(c,row,field,result["lesson"])
+
+
+def effective(c,neutral,kinds):
+    scopes={"neutral"} if neutral else (set(kinds)-{"neutral"})|{"expressions"}
+    notes=[]
+    for row in c.execute("SELECT * FROM policies ORDER BY decided,key"):
+        if row["scope"] in scopes and row["choice"]:
+            notes.append(dict(kind=row["scope"],selected=row["proposal"] if row["choice"]=="new" else row["baseline"]))
+    counts={}
+    for row in c.execute("""SELECT l.* FROM lessons l JOIN jobs j ON l.job=j.id
+                           ORDER BY j.decided DESC,j.id DESC"""):
+        scope=row["scope"]
+        item={"kind":scope,row["field"]:row["lesson"]}
+        if scope in scopes and counts.get(scope,0)<12 and item not in notes:
+            notes.append(item)
+            counts[scope]=counts.get(scope,0)+1
+    return notes
+
+
+def topics(c,kind):
+    return [dict(r) for r in c.execute("""SELECT key,title,proposal,choice FROM policies WHERE scope=? OR
+             (scope='expressions' AND ?!='neutral')""",(kind,kind))]
+
+
+def list_all(c):
+    data=[]
+    for row in c.execute("SELECT * FROM policies ORDER BY choice IS NOT NULL,decided DESC,key"):
+        examples=[dict(e) for e in c.execute("""SELECT id,pid,kind,rev FROM examples JOIN jobs ON job=id
+                  WHERE policy=? ORDER BY decided DESC,id DESC""",(row["key"],))]
+        data.append(dict(row,total=len(examples),examples=examples[:4]))
+    return data
+
+
+def choose(c,key,choice,revision):
+    if choice not in ("old","new") or not isinstance(key,str) or type(revision)!=int:
+        raise ValueError("策略选项无效")
+    if not c.execute("""UPDATE policies SET choice=?,revision=revision+1,decided=unixepoch()
+                      WHERE key=? AND revision=?""",(choice,key,revision)).rowcount:
+        raise ValueError("策略已更新，请刷新后再选")
+    c.execute("INSERT INTO choices(policy,revision,choice) VALUES(?,?,?)",(key,revision+1,choice))

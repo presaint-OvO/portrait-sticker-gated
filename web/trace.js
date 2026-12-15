@@ -28,9 +28,9 @@ function navigate(key){
 function readLocation(){
   if(!state) return
   const hash=location.hash.slice(1)
-  if(hash==='cases'||hash==='learning'||/^pick-\d+$/.test(hash)){
+  if(hash==='cases'||hash==='learning'||hash==='policies'||/^pick-\d+$/.test(hash)){
     switchTo('cases')
-    showCase(Number(hash.split('-')[1]),hash==='learning')
+    showCase(Number(hash.split('-')[1]),hash==='learning',hash==='policies')
     return
   }
   if(hash==='monitor'){switchTo('monitor');return}
@@ -79,8 +79,8 @@ function showLive(d){
   const online=state.online
   txt('failCount',d.rejected)
   const limits=[]
-  if(state.counts.e_review>=24)limits.push('表情')
-  if(state.counts.a_review>=20)limits.push('锚点')
+  if(state.fresh?.expression>=24)limits.push('表情')
+  if(state.fresh?.anchor>=20)limits.push('锚点')
   const backpressure=limits.length&&!d.paused?limits.join('和')+'正在等待初审腾出位置，队列缩短后自动继续生成':''
   const message=d.paused?(gen.length?'生成已暂停 · '+gen.length+' 张收尾中':'生成已暂停 · 仅校准评审规则'):
     !online?'后台离线':g?titleOf(g)+'　'+g.operation:backpressure|| (judge.length?'生成队列等待调度':'等待新任务')
@@ -97,7 +97,7 @@ function showLive(d){
   change($('metrics'),metric('锚点已通过',c.a_approved||0,(c.a_pending||0)+' 张待验收 · '+state.waiting+' 张等外观描述',state.total)+
     metric('已生成首版表情',e.done||0,'人工已通过 '+(c.e_approved||0)+' 张',e.total)+
     metric('近 15 分钟生成',d.stats.review?.n||0,'其中 '+(d.stats.review?.firsts||0)+' 张是首版表情')+
-    metric('待验收 / 多版复核',state.pending.length+' / '+(state.panels?.length||0),(state.states.review||0)+' 张等初审 · '+(state.states.queued||0)+' 张等生成'))
+    metric('待验收 / 多版复核',state.pending.length+' / '+(state.panels?.length||0),(state.states.review||0)+' 张等评审 · '+(state.states.queued||0)+' 张等生成'))
   txt('gpuLine',d.gpu?'共享 GPU 共 '+d.gpu.total+' 个作业，本站 '+d.gpu.own+' 个':'GPU 队列暂时不可用')
   txt('critics',d.paused?'普通初审已暂停 · '+d.learning+' 条反馈待完成':judge.length+' 张 · 原图与候选图比对')
   const row=(j,op,age='')=>'<button class="job" data-job="'+j.id+'"><b>'+esc(titleOf(j))+'</b><span>'+esc(op)+'</span><small>'+esc(age)+'</small></button>'
@@ -112,7 +112,7 @@ function showLive(d){
   const hold=d.deferred||{}
   const retained=(state.states.queued||0)+' 张已排队 · '+(hold.expressions||0)+' 张锚点待派发表情 · '+((hold.repair||0)+(hold.redraw||0))+' 张待修复'
   change($('upNext'),d.paused?emptyRow(retained):d.queue.map(j=>row(j,j.rev>1?'局部重绘':'首次生成')).join('')||emptyRow('暂时没有可调度任务'))
-  change($('reviewNext'),d.waiting.map(j=>row(j,j.reason?'处理人工意见':d.paused?'初审已暂停':'等待评审',elapsed(d.now-j.updated))).join('')||emptyRow('没有积压'))
+  change($('reviewNext'),d.waiting.map(j=>row(j,j.reason?'处理人工意见':d.paused?'初审已暂停':j.recheck?'等候独立复评':'等待评审',elapsed(d.now-j.updated))).join('')||emptyRow('没有积压'))
   change($('caution'),d.attention.map(j=>'<div class="line">'+row(j,j.error?.startsWith('Command [')?'评审超时，将单独重试':j.error||'冷却至 '+formatTime(j.due))+
     (['held','blocked'].includes(j.state)?'<button data-retry="'+j.id+'">立即重试</button>':'')+'</div>').join('')||emptyRow('暂无异常或冷却任务'))
   let key=JSON.stringify(d.timeline)
@@ -120,7 +120,7 @@ function showLive(d){
     activityKey=key
     $('activity').innerHTML=d.timeline.map(j=>{
       const returned=j.decision==='reject'&&j.at===j.decided&&j.state==='review'
-      const action=returned?'人工退回':j.state==='rejected'&&j.calibrated?'规则已校准':j.state==='review'?(j.decision==='reject'&&j.at>j.decided?'等待修复':'生成完成'):j.state==='pending'?'初审通过':stateName[j.state]
+      const action=j.recheck&&j.state==='review'?'排队复评':returned?'人工退回':j.state==='rejected'&&j.calibrated?'规则已校准':j.state==='review'?(j.decision==='reject'&&j.at>j.decided?'等待修复':'生成完成'):j.state==='pending'?'初审通过':stateName[j.state]
       return '<button class="event" data-job="'+j.id+'"><small>'+formatTime(j.at)+'</small><b>'+esc(titleOf(j))+'</b><span class="tag '+(returned?'red':colorOf({...j,decision:null}))+'">'+action+'</span></button>'
     }).join('')||emptyRow('正在收集记录')
   }
@@ -256,15 +256,16 @@ function drawTrail(quiet=false){
   root.innerHTML='<div class="trailWrap"><div class="title"><div class="idLine"><h1>'+esc(r.pid)+'</h1><b>'+esc(labelOf(r))+' · V'+r.rev+'</b>'+tag(r)+'</div>'+
     '<div class="row">'+(activeCase?'<button class="primary" data-pick="'+activeCase.head+'">多版复核</button>':'')+(r.state==='pending'?'<button class="primary" id="goInbox">去验收</button>':'')+
     (r.verdict?'<a class="link" href="/pair/'+r.id+'">下载对比图</a>':'')+'</div></div>'+
-    '<div class="track"><b>版本链 · '+v.length+' 版</b><div class="row">'+(latest.id!==focus?'<button data-job="'+latest.id+'">查看最新版</button>':'')+(picks?'<label>对照 <select id="compareVersion">'+picks+'</select></label>':'')+'</div></div>'+
+    '<div class="track"><b>版本链 · '+v.length+' 版 · Agent 驳回 '+trace.failures+' 次</b><div class="row">'+(latest.id!==focus?'<button data-job="'+latest.id+'">查看最新版</button>':'')+(picks?'<label>对照 <select id="compareVersion">'+picks+'</select></label>':'')+'</div></div>'+
     '<div id="versions">'+versions+'</div>'+
-    (audit?'<p class="auditMessage">'+(audit.action==='accept'?'人工选中本版':'整组退回 · '+esc(audit.direction))+(audit.lesson?'　后续评审 · '+esc(audit.lesson):'')+'</p>':'')+
+    checkHistory(r)+
+    (audit?'<p class="auditMessage">'+(audit.action==='accept'?'人工选中本版':'整组退回 · '+esc(audit.direction))+(audit.lesson?'　复盘建议 · '+esc(audit.lesson):'')+'</p>':'')+
     '<div class="triptych">'+picture(r,'输入照片',true)+picture(r,'当前 · V'+r.rev)+(other||r.decision==='reject'||r.state==='rejected'?picture(other,label):'')+'</div>'+
     '<div class="explain"><section class="block"><h3>'+who+' <small>'+formatTime(stamp,true)+'</small></h3><p>'+esc(r.reason||ai?.evidence||statusOf(r))+'</p>'+
     (r.reason&&repair?'<p class="note">复核意见 · '+esc(repair.evidence)+'</p>':'')+
     (r.reason&&ai?'<p class="note">原初审 · '+esc(ai.evidence)+'</p>':'')+
     (ai?.inherited?'<p class="note">锚点已有 · '+esc(ai.inherited)+'</p>':'')+
-    (repair?.lesson?'<p class="note">新增检查项 · '+esc(repair.lesson)+'</p>':'')+'</section>'+
+    (repair?.lesson?'<p class="note">复盘建议 · '+esc(repair.lesson)+'</p>':'')+'</section>'+
     '<section class="block"><h3>'+(fix?'修改建议'+(next?' · V'+r.rev+' → V'+next.rev:''):before?'本版采用的修改建议':'处理进度')+'</h3>'+
     (fix||before?'<p class="fix">'+esc(fix||before)+'</p>':'')+'<p class="note">'+esc(note)+'</p>'+
     (r.error?'<p class="bad">'+esc(r.error)+'</p>':'')+'</section></div>'+
