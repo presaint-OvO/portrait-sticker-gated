@@ -138,11 +138,13 @@ function showCase(id,learn=false,policies=false,criteria=false){
     if(!d.audits.some(x=>x.head===item.id&&!x.action))return refresh()
     pickData=d
     const head=d.versions.find(x=>x.id===item.id)
-    const cards=d.versions.filter(v=>v.digest&&v.verdict).reverse().map(v=>{
+    const start=state.batch?d.versions.find(v=>v.origin==='recheck')?.rev:0
+    const choices=d.versions.filter(v=>v.digest&&v.verdict&&v.rev>=(start||0))
+    const cards=choices.reverse().map(v=>{
       const ai=v.verdict, fix=v.repair?.review?.fix||ai.fix
       const reason=v.reason||ai.evidence
       const verdict=v.decision==='reject'?'人工退回':ai.verdict==='unsure'?'初审存疑':ai.verdict==='pass'?'初审通过':'评审退回'
-      return '<section class="choice" data-ver="'+v.id+'"><div class="cardTop"><b>V'+v.rev+(v.id===head.id?' · 最新':'')+'</b><span class="tag '+(verdict==='初审通过'?'ok':verdict==='初审存疑'?'blue':'red')+'">'+verdict+'</span></div>'+
+      return '<section class="choice" data-ver="'+v.id+'"><div class="cardTop"><b>V'+v.rev+(v.id===head.id?' · 最新':v.origin==='recheck'?' · 原签收图':'')+'</b><span class="tag '+(verdict==='初审通过'?'ok':verdict==='初审存疑'?'blue':'red')+'">'+verdict+'</span></div>'+
         '<button class="cardPic" data-zoom="/candidate/'+v.id+'" aria-label="放大 V'+v.rev+'"><img loading="lazy" src="/candidate/'+v.id+'" alt="候选 V'+v.rev+'"></button>'+
         '<button class="selectVersion" aria-pressed="false" data-select="'+v.id+'">选择 V'+v.rev+'</button>'+
         '<p>'+esc(reason)+'</p>'+(v.reason?'<p class="note">原初审 · '+esc(ai.evidence)+'</p>':'')+
@@ -151,7 +153,7 @@ function showCase(id,learn=false,policies=false,criteria=false){
     }).join('')
     const ref=(label,path)=>'<button class="caseRef" data-zoom="/'+path+'/'+head.id+'"><img src="/'+path+'/'+head.id+'" alt="'+label+'"><small>'+label+'</small></button>'
     $('caseGallery').innerHTML='<div class="caseIntro"><div>'+ref('原图','source')+(head.parent?ref('锚点','anchor'):'')+'</div><div><h1>'+esc(head.pid)+' · '+esc(labelOf(head))+'</h1>'+
-      '<p>'+countLabel(item)+' · '+head.rev+' 版 · 已暂停本组重绘</p><button class="openHistory" data-chain="'+head.id+'">逐版对照与提示词 ›</button></div></div>'+
+      '<p>'+countLabel(item)+' · '+choices.length+' 版 · 已暂停本组重绘</p><button class="openHistory" data-chain="'+head.id+'">逐版对照与提示词 ›</button></div></div>'+
       '<div class="choices">'+cards+'</div>'
     updatePick()
   }).catch(e=>{if(serial===pickRequest)$('caseGallery').textContent=e.message})
@@ -223,7 +225,7 @@ async function resolvePanel(head,v,action,direction=''){
   try{
     const {paused}=await api('/api/resolve',{head,id:v.id,digest:v.digest,action,direction})
     $('redirect').close()
-    if(action==='redirect')toast(paused?'已记录修改方向，仅校准评审规则':'已提交修改方向，开始复核并重绘本组')
+    if(action==='redirect')toast(state.batch?'已记录修改方向，等待下一轮处理':paused?'已记录修改方向，仅校准评审规则':'已提交修改方向，开始复核并重绘本组')
     else toast(v.parent?'已通过 V'+v.rev:'已通过锚点 V'+v.rev+(paused?'，恢复后再生成表情':'，15 个表情已排队'))
     await refresh()
     if(page==='cases'&&head===pickId)showCase(null)

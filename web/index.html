@@ -35,6 +35,10 @@
  <div class="monitorWrap">
   <div class="line"><div><h1>实时进度</h1><small id="stamp"></small></div><div class="row"><a class="link" href="/export.json">导出记录</a></div></div>
   <div id="metrics"></div>
+  <section id="batchView" class="block" hidden>
+   <h2>本轮人物 <small>选择编号查看待验收表情。其余人物和全部锚点保持暂停。</small></h2>
+   <div id="batchGroups"></div>
+  </section>
   <div class="liveGrid">
    <div><section class="block"><h2>正在生成 <small id="gpuLine"></small></h2><div id="generating"></div></section>
     <section class="block"><h2>正在评审 <small id="critics"></small></h2><div id="judging"></div><div id="reviewLearning"></div></section>
@@ -61,7 +65,7 @@
   <div class="asideTitle"><h2 id="listTitle">验收队列</h2><a href="/pending.zip" id="zip" title="下载队首最多 50 组待验收对比图" aria-label="打包下载" data-icon="download"></a></div>
   <div id="filters"><button data-type="all" class="sel">全部</button><button data-type="a">锚点</button><button data-type="e">表情</button></div>
   <div id="items"></div>
-  <div class="sideFoot"><div><span>锚点已验收</span><strong id="progress"></strong></div><progress id="bar" value="0" max="1"></progress></div>
+  <div class="sideFoot"><div><span id="progressName">锚点已验收</span><strong id="progress"></strong></div><progress id="bar" value="0" max="1"></progress></div>
  </aside>
  <main>
   <div id="empty"><div class="emptyIcon" data-icon="stack"></div><h2 id="emptyTitle">正在加载队列</h2><p id="emptyHint">只展示视觉评审已放行的图片</p></div>

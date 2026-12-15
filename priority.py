@@ -1,5 +1,6 @@
 """Process the next revision of outstanding human returns without waiting behind GPU batches."""
 import logging
+import focus
 import time
 
 from store import Store
@@ -8,7 +9,7 @@ from worker import produce
 
 def prioritize(store):
     with store.connect() as c:
-        if store.paused(c):
+        if focus.mode(c) or store.paused(c):
             return False
         r = c.execute("""SELECT j.*, p.digest AS source_hash, p.photo_digest, p.appearance
             FROM jobs j JOIN people p USING(pid)

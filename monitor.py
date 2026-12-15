@@ -5,6 +5,7 @@ import threading
 import time
 
 from store import read
+import focus
 
 
 class QueueMonitor:
@@ -126,6 +127,19 @@ def live(store, monitor):
         learning+=c.execute("""SELECT count(*) FROM panels p JOIN jobs j ON j.id=p.chosen
                         WHERE p.action='accept' AND p.lesson IS NULL
                         AND json_extract(j.verdict,'$.verdict') IN ('fail','unsure')""").fetchone()[0]
+        if focus.mode(c):
+            learning=0
+            deferred={}
+            members={r[0] for r in c.execute("SELECT id FROM focus_jobs")}
+            held=[r for r in held if r["id"] in members]
+            timeline=[r for r in timeline if r["id"] in members]
+            waiting=rows("""SELECT id,pid,kind,rev,updated,reason,origin='recheck' AS recheck
+                          FROM focus_latest WHERE state='review' AND decision IS NULL
+                          ORDER BY (kind='upset') DESC,(origin='recheck'),updated,id LIMIT 6""")
+            for r in active:
+                if r["state"]=="reviewing" and c.execute(
+                        "SELECT 1 FROM focus_jobs WHERE id=? AND origin='recheck'",(r["id"],)).fetchone():
+                    r["recheck"]=True
     for j in active:
         j["operation"]=("复评原图与当前版本" if j["recheck"] else
                         "根据反馈校准评审规则" if paused and j["reason"] else monitor.stage(store,j))

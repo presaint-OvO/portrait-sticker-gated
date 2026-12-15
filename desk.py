@@ -2,6 +2,7 @@
 import argparse
 import policy
 import expressions
+import focus as scoped
 from collections import Counter
 import io
 import json
@@ -71,7 +72,23 @@ def summary(store):
         fixes = rows("""SELECT id,pid,kind,rev, json_extract(repair,'$.review.evidence') AS evidence
                        FROM jobs WHERE state='rejected' ORDER BY updated DESC,id DESC LIMIT 12""")
         decisions = dict(c.execute("SELECT decision,count(*) FROM jobs WHERE decision IS NOT NULL GROUP BY decision"))
+        batch=scoped.progress(c)
+        if batch:
+            states=batch["states"]
+            pending=rows("""SELECT id,pid,kind,rev,updated,origin,original FROM focus_latest
+                         WHERE state='pending' ORDER BY pid,(kind='upset') DESC,first_job""")
+            members={r[0] for r in c.execute("SELECT id FROM focus_jobs")}
+            panels=[j for j in panels if j["id"] in members]
+            attention=[j for j in attention if j["id"] in members]
+            learning=[j for j in learning if j["id"] in members]
+            fresh={"expression":c.execute("""SELECT count(*) FROM focus_jobs WHERE state='review'
+                        AND origin='local' AND decision IS NULL""").fetchone()[0]}
+            rechecks=dict(c.execute("""SELECT count(*) total,count(verdict) done,
+                      sum(state='reviewing') active,sum(state='blocked') blocked,
+                      sum(json_extract(verdict,'$.verdict')='pass') passed FROM focus_jobs
+                      WHERE origin='recheck'""").fetchone())
         return dict(total=total, waiting=waiting or 0, states=states, counts=counts, labels=LABELS,
+                    batch=batch,
                     anchorsFrozen=store.anchors_frozen(c),
                     panels=panels,learning=learning,deferred=deferred,policies=policies,rechecks=rechecks,fresh=fresh,
                     decisions=decisions, paused=store.paused(c), active=active, attention=attention,
@@ -255,7 +272,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(export(store), filename="sticker-reviews.json")
         if path == "/pending.zip":
             with store.connect(False) as c:
-                ids = [r[0] for r in c.execute("SELECT id FROM jobs WHERE state='pending' ORDER BY updated,id LIMIT 50")]
+                source="focus_latest" if scoped.mode(c) else "jobs"
+                ids = [r[0] for r in c.execute(f"SELECT id FROM {source} WHERE state='pending' ORDER BY updated,id LIMIT 50")]
             data = io.BytesIO()
             with zipfile.ZipFile(data, "w") as z:
                 for jid in ids:

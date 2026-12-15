@@ -16,6 +16,13 @@ nav{gap:clamp(10px,1.6vw,26px)}
 .monitorWrap{padding:8px clamp(22px,4vw,70px) 48px}
 .monitorWrap>.line{border:0;padding:18px 0}
 .monitorWrap h1{margin-bottom:6px}
+#batchGroups{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:8px;margin-top:14px}
+#batchGroups button{display:grid;grid-template-columns:1fr auto;gap:6px;text-align:left;padding:10px 12px;background:#f2f7f5;border:1px solid #dfebe5;font-size:13px;min-width:0}
+#batchGroups button:disabled{opacity:1;cursor:default;background:#fafbfb}
+#batchGroups button:enabled:hover{border-color:#248270}
+#batchGroups progress,#batchGroups small{grid-column:1/-1;width:100%}
+#batchGroups progress{height:5px;accent-color:var(--main)}
+#batchGroups span{font-variant-numeric:tabular-nums;color:var(--main)}
 #metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:0 0 18px}
 .metric,.block{background:white;border-radius:14px;border:1px solid var(--line);padding:16px 20px;min-width:0}
 .metric{display:grid;gap:4px}

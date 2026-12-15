@@ -10,6 +10,7 @@ import time
 
 import policy
 import expressions
+import focus
 from upgrades import migrate_upset, refine_upset
 
 LIMIT = 5
@@ -133,7 +134,7 @@ class Store:
         self.home.mkdir(exist_ok=True, parents=True)
         self.db = self.home / "desk.sqlite3"
         with self.connect(False) as c:
-            c.executescript(SCHEMA + policy.SCHEMA)
+            c.executescript(SCHEMA + policy.SCHEMA + focus.SCHEMA)
         with self.connect() as c:
             policy.upgrade(c)
 
@@ -218,6 +219,9 @@ class Store:
 
     def recover(self):
         with self.connect() as c:
+            if focus.mode(c):
+                focus.recover(c)
+                return
             migrate_upset(c, EMOTIONS["upset"]["prompt"])
             refine_upset(c, EMOTIONS["upset"]["prompt"])
             c.execute("UPDATE jobs SET state='queued' WHERE state='rendering'")
@@ -243,6 +247,10 @@ class Store:
 
     @staticmethod
     def failures(c, r):
+        if focus.mode(c) and c.execute("SELECT 1 FROM focus_items WHERE pid=? AND kind=?",
+                                      (r["pid"],r["kind"])).fetchone():
+            return c.execute("""SELECT count(*) FROM focus_jobs j JOIN agent_fails f ON j.id=f.job
+                              WHERE j.pid=? AND j.kind=?""",(r["pid"],r["kind"])).fetchone()[0]
         return c.execute("""SELECT count(*) FROM jobs j JOIN agent_fails f ON j.id=f.job
                          WHERE j.pid=? AND j.kind=?""",(r["pid"],r["kind"])).fetchone()[0]
 
@@ -259,8 +267,12 @@ class Store:
 
     def refresh_unsigned(self,c,kind=None):
         stamps={}
+        scope=focus.mode(c)
+        if scope and scope!="running":
+            return
         for j in list(c.execute("""SELECT id,kind,verdict FROM jobs WHERE state='pending'
-                AND decision IS NULL AND kind!='neutral' AND (? IS NULL OR kind=?)""",(kind,kind))):
+                AND decision IS NULL AND kind!='neutral' AND (? IS NULL OR kind=?)
+                AND (? IS NULL OR id IN (SELECT id FROM focus_jobs))""",(kind,kind,scope))):
             if j["kind"] not in stamps:
                 stamps[j["kind"]]=expressions.profile(c,j["kind"])["stamp"]
             if json.loads(j["verdict"]).get("criteria")!=stamps[j["kind"]]:
@@ -306,9 +318,11 @@ class Store:
                           WHERE p.head=? AND p.action IS NULL AND j.state='panel'""",(head,)).fetchone()
             if not h or not self.eligible(c,h) or (action=="redirect" and head!=jid):
                 raise Conflict("本组已处理或版本已更新，请刷新")
+            if focus.mode(c) and not c.execute("SELECT 1 FROM focus_jobs WHERE id=?",(head,)).fetchone():
+                raise Conflict("不在本轮范围")
             r = c.execute("""SELECT j.*,p.photo_digest FROM jobs j JOIN people p USING(pid)
                           WHERE j.id=? AND j.pid=? AND j.kind=? AND j.parent IS ? AND j.rev<=?
-                          AND j.state IN ('panel','rejected','archived') AND j.verdict IS NOT NULL""",
+                          AND j.state IN ('panel','rejected','archived','approved') AND j.verdict IS NOT NULL""",
                           (jid,h["pid"],h["kind"],h["parent"],h["rev"])).fetchone()
             if (not r or not digest or r["digest"]!=digest or sha(self.image(r))!=digest
                     or sha(self.photo(r["pid"]))!=r["photo_digest"]):
@@ -318,6 +332,7 @@ class Store:
             c.execute("""UPDATE panels SET action=?,chosen=?,direction=?,decided=unixepoch(),previous=?
                       WHERE head=?""", (action,jid,direction if action=="redirect" else "",pack(previous),head))
             if action=="accept":
+                focus.before_accept(c,r)
                 if head!=jid:
                     c.execute("""UPDATE jobs SET state=CASE WHEN json_extract(verdict,'$.verdict')='fail'
                                OR decision='reject' THEN 'rejected' ELSE 'archived' END WHERE id=?""",(head,))
@@ -331,11 +346,14 @@ class Store:
             return self.paused(c)
 
     def paused(self, c):
+        status=focus.mode(c)
+        if status:
+            return status!="running"
         return bool(c.execute("SELECT 1 FROM settings WHERE k='paused' AND v='1'").fetchone())
 
     @staticmethod
     def anchors_frozen(c):
-        return bool(c.execute("SELECT 1 FROM settings WHERE k='anchors_frozen' AND v='1'").fetchone())
+        return bool(focus.mode(c) or c.execute("SELECT 1 FROM settings WHERE k='anchors_frozen' AND v='1'").fetchone())
 
     @staticmethod
     def hold_anchors(c):
@@ -357,6 +375,8 @@ class Store:
 
     def claim(self, render, size=4, preview=False, expressions_only=False, rechecks_only=False):
         with self.connect(not preview) as c:
+            if focus.mode(c):
+                return focus.claim(self,c,render,size,preview)
             rules_only = self.paused(c)
             if (rules_only and render) or (rechecks_only and (render or rules_only)):
                 return []
@@ -516,7 +536,7 @@ class Store:
             if not job["reason"] and self.failures(c,r)>=LIMIT:
                 self.panel(c,r["id"],"fails")
                 return
-            if self.paused(c):
+            if self.paused(c) and not focus.mode(c):
                 # A regular review already running when pause was clicked may finish.
                 c.execute("INSERT INTO deferred(job,action,prompt) VALUES(?,'redraw',?)", (r["id"],prompt))
             else:
@@ -565,6 +585,11 @@ class Store:
             raise Conflict("该版本已处理或文件已变化，请刷新")
         self.parent(r)
         with self.connect() as c:
+            if focus.mode(c):
+                if not c.execute("SELECT 1 FROM focus_jobs WHERE id=?",(jid,)).fetchone():
+                    raise Conflict("不在本轮范围")
+                if action=="accept":
+                    focus.before_accept(c,r)
             if sha(self.photo(r["pid"])) != c.execute("SELECT photo_digest FROM people WHERE pid=?",
                                                        (r["pid"],)).fetchone()[0]:
                 raise Conflict("输入图已变化")
@@ -582,6 +607,17 @@ class Store:
 
     def control(self, action, jid=None):
         with self.connect() as c:
+            status=focus.mode(c)
+            if status:
+                if action in ("pause","resume"):
+                    if status=="done":
+                        raise Conflict("本轮已截止，其余队列仍暂停")
+                    c.execute("UPDATE settings SET v=? WHERE k='focus'",("paused" if action=="pause" else "running",))
+                    return self.paused(c)
+                if action!="retry" or not c.execute("SELECT 1 FROM focus_latest WHERE id=? AND state='blocked'",(jid,)).fetchone():
+                    raise Conflict("不在本轮可重试范围")
+                if status=="done":
+                    c.execute("UPDATE settings SET v='running' WHERE k='focus'")
             if action in ("freeze_anchors","resume_anchors"):
                 c.execute("INSERT OR REPLACE INTO settings VALUES('anchors_frozen',?)",
                           ("1" if action=="freeze_anchors" else "0",))
@@ -601,6 +637,6 @@ class Store:
                     raise Conflict("该任务已恢复")
             else:
                 raise ValueError("未知操作")
-            if self.anchors_frozen(c):
+            if not status and self.anchors_frozen(c):
                 self.hold_anchors(c)
             return self.paused(c)

@@ -1,5 +1,6 @@
 """Optional backlog critic. No GPU access. Requires a live primary worker."""
 import logging
+import focus
 import time
 
 from store import Store
@@ -11,7 +12,7 @@ def assist(store):
         heartbeat = c.execute("SELECT v FROM settings WHERE k='heartbeat'").fetchone()
         if not heartbeat or time.time() - int(heartbeat[0]) > 30:
             return False
-        if store.paused(c):
+        if focus.mode(c) or store.paused(c):
             return True
         # Support a running first-release worker through a rolling upgrade.
         c.execute("UPDATE jobs SET due=unixepoch()+900 WHERE state='held' AND due=0")

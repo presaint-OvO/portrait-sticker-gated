@@ -8,6 +8,7 @@ import time
 from PIL import Image, ImageOps
 import judge
 import expressions
+import focus
 import policy
 import render
 from store import EMOTIONS, PROMPTS, read, sha
@@ -175,6 +176,8 @@ def loop(store, render_mode, stop, expressions_only=False, rechecks_only=False):
 
 def learn_one(store):
     with store.connect(False) as c:
+        if focus.mode(c):
+            return False
         row = c.execute("""SELECT j.*,s.photo_digest,p.head,p.failures FROM panels p
                        JOIN jobs j ON j.id=p.chosen JOIN people s ON s.pid=j.pid
                        WHERE p.action='accept' AND p.lesson IS NULL AND p.due<=unixepoch()
@@ -282,10 +285,16 @@ def start(store):
     store.scan()
     stop = threading.Event()
     threads = []
-    for fn, args in [(loop, (store, True, stop)), (loop, (store, True, stop)),
+    with store.connect(False) as c:
+        scoped=focus.mode(c)
+    if scoped:
+        tasks=[(loop,(store,True,stop))]*2+[(loop,(store,False,stop,True))]*4
+    else:
+        tasks=[(loop, (store, True, stop)), (loop, (store, True, stop)),
                      (loop, (store, False, stop)), (loop, (store, False, stop, True)),
                      (loop, (store, False, stop, False, True)),
-                     (learning_loop,(store,stop)), (scan_loop, (store, stop)), (cache_loop, (store, stop))]:
+                     (learning_loop,(store,stop)), (scan_loop, (store, stop)), (cache_loop, (store, stop))]
+    for fn,args in tasks:
         thread = threading.Thread(target=fn, args=args, daemon=True)
         thread.start()
         threads.append(thread)
@@ -306,6 +315,8 @@ if __name__ == "__main__":
             while not signal.is_set():
                 with s.connect() as conn:
                     conn.execute("INSERT OR REPLACE INTO settings VALUES('heartbeat',unixepoch())")
+                    if focus.finish(conn):
+                        logging.info("Selected batch complete. All automatic claims stopped.")
                     if conn.execute("DELETE FROM settings WHERE k='drain' AND v='1'").rowcount:
                         signal.set()
                 signal.wait(5)

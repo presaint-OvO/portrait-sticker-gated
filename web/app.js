@@ -36,10 +36,25 @@ function setGenerationMode(paused){
   const changed=state.paused!==paused||$('modeBar').dataset.mode!==(paused?'rules':'running')
   state.paused=paused
   $('modeBar').dataset.mode=paused?'rules':'running'
-  $('pauseBtn').disabled=switching
+  const batch=state.batch
+  const done=batch?.mode==='done'
+  $('pauseBtn').disabled=switching||done
   $('rulesLink').hidden=!paused
   $('light').className=state.online&&!paused?'':'off'
   txt('runText',!state.online?'后台离线':paused?'生成已暂停':state.anchorsFrozen?'仅生成表情':'管线运行中')
+  if(batch){
+    const n=Object.keys(batch.groups).length
+    txt('runText',done?'本轮已截止':!state.online?'后台离线':paused?'本轮已暂停':'仅限 '+n+' 组')
+    txt('pauseLabel',done?'已截止':paused?'继续本轮':'暂停本轮')
+    $('pauseBtn').title=done?'本轮已结束，其他任务保持暂停':'仅控制这 '+n+' 组表情，不影响其他队列'
+    txt('rejectText','退回并反馈')
+    txt('send','提交反馈')
+    txt('sendDirection','提交修改方向')
+    const note='保留本次意见，等待下一轮处理。不会自动恢复其他任务。'
+    txt('feedbackHelp',note)
+    txt('redirectHelp',note)
+    return
+  }
   if(!changed)return
   txt('pauseLabel',paused?'恢复生成':'暂停生成')
   $('pauseBtn').title=paused?'恢复自动初审、生成和积压的重绘任务':'暂停新图及重绘，保留人工验收和评审规则校准'
@@ -69,7 +84,7 @@ function drawList(){
       img.alt=''
       img.src='/thumb/'+r.id
       const copy=make('span','')
-      copy.append(make('b',r.pid),make('small',state.labels[r.kind]+' · 第 '+r.rev+' 版'))
+      copy.append(make('b',r.pid),make('small',state.labels[r.kind]+' · '+(r.origin==='recheck'?'原图复评':'第 '+r.rev+' 版')))
       el.append(img,copy)
       if(historyMode) el.append(make('em',r.decision==='reject'?'退回':'通过',r.decision==='reject'?'bad':''))
       el.onclick=()=>select(r.id)
@@ -92,9 +107,11 @@ async function refresh(){
     state=s
     txt('count',s.pending.length)
     setGenerationMode(s.paused)
-    const approved=s.counts.a_approved||0
-    txt('progress',approved+' / '+s.total)
-    $('bar').max=s.total||1
+    const approved=s.batch?s.batch.ready:(s.counts.a_approved||0)
+    const total=s.batch?.total||s.total
+    txt('progressName',s.batch?'本轮已放行':'锚点已验收')
+    txt('progress',approved+' / '+total)
+    $('bar').max=total||1
     $('bar').value=approved
     draw()
     if(typeof panelList==='function') panelList()
@@ -122,6 +139,7 @@ function draw(){
     $('empty').hidden=false
     txt('emptyTitle',historyMode?'暂无验收记录':filter==='e'?'暂无待验收表情':'暂无待验收图片')
     txt('emptyHint',historyMode?'判定后可在这里回看最近 100 条记录':filter==='e'?'每张锚点经你通过后，才会生成对应的 15 个表情。':'新图片通过初审后将自动出现。')
+    if(!historyMode&&state.batch)txt('emptyHint',state.batch.mode==='done'?'本轮已截止，其他队列保持暂停。':'本轮只处理选定人物。可在实时进度中查看每组状态。')
     if(!historyMode&&state.panels?.length){
       const btn=make('button','另有 '+state.panels.length+' 组可在多版复核中选图 ›','openHistory')
       btn.onclick=()=>navigate('cases')
@@ -162,7 +180,7 @@ async function select(id,scroll=true){
     txt('pid',r.pid)
     txt('stage',a?'锚点验收':'表情 · '+state.labels[r.kind])
     $('stage').className=a?'':'expression'
-    txt('version','第 '+r.rev+' 版')
+    txt('version',r.origin==='recheck'?'原签收图复评':'第 '+r.rev+' 版')
     $('swap').hidden=a
     txt('srcTitle','输入照片')
     txt('swap','切换为锚点')
@@ -250,7 +268,7 @@ async function decide(r,action,reason=''){
   try{
     const {paused}=await api('/api/decide',{id:r.id,digest:r.digest,action,reason})
     $('feedback').close()
-    if(action==='reject')toast(paused?'已记录反馈，仅校准评审规则':'已记录原因，正在安排单图修复')
+    if(action==='reject')toast(state.batch?'已记录反馈，等待下一轮处理':paused?'已记录反馈，仅校准评审规则':'已记录原因，正在安排单图修复')
     else toast(r.kind!=='neutral'?'表情已通过':paused?'已通过锚点，恢复后再生成表情':'已通过，15 个表情已排队')
     if(next!==r.id&&selected===r.id) select(next)
     else {selected=null;loaded=false}
@@ -267,7 +285,7 @@ $('details').onclick=()=>{
   $('content').innerHTML='<h3>原始评审依据</h3><p>'+esc(r.review.evidence)+'</p>'+
     auditChecks(r.review,r.kind)+
     (r.review.inherited?'<h3>锚点已有差异</h3><p>'+esc(r.review.inherited)+'</p>':'')+
-    '<h3>本版生成提示词</h3><pre>'+esc(r.prompt)+'</pre><p class="note">'+(r.origin==='cache'?'已校验的历史锚点':'本机生成')+' · 评审规范 '+esc(r.spec)+'</p>'
+    '<h3>本版生成提示词</h3><pre>'+esc(r.prompt)+'</pre><p class="note">'+(r.origin==='recheck'?'沿用原签收图，按本轮规则复评':r.origin==='cache'?'已校验的历史锚点':'本机生成')+' · 评审规范 '+esc(r.spec)+'</p>'
   $('panel').showModal()
 }
 async function control(action,id){

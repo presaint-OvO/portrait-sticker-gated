@@ -24,6 +24,7 @@ import worker
 import render
 import monitor
 import expressions
+import focus
 from store import Store, Conflict, EMOTIONS, TEMPLATE, sha, pack, LEGACY, repair_prompt
 
 
@@ -70,6 +71,88 @@ class GateTest(unittest.TestCase):
         self.s.reviewed(r, review(r), "spec", "anchor")
         self.s.decide(r["id"], r["digest"], "accept")
         return r
+
+    def scoped_fixture(self):
+        s=self.s
+        a=self.accept_anchor()
+        self.add_person("p0002")
+        s.scan()
+        s.control("pause")
+        with s.connect() as c:
+            for j in c.execute("SELECT * FROM jobs WHERE pid='p0001' AND kind NOT IN ('neutral','upset')").fetchall():
+                s.folder(j).mkdir(parents=True,exist_ok=True)
+                s.image(j).write_bytes(s.image(a).read_bytes())
+                c.execute("UPDATE jobs SET state='approved',decision='accept',digest=?,verdict=? WHERE id=?",
+                          (a["digest"],pack(review(j)),j["id"]))
+            other=c.execute("SELECT id FROM jobs WHERE pid='p0002'").fetchone()[0]
+        focus.begin(s,["p0001"])
+        return other
+
+    def test_one_knot_for_scoped_retries_only(self):
+        revised="Edit this sticker with one small tangled thought doodle. Preserve the brown glasses. Draw one black thought doodle. Add a white sticker rim. Keep the precise framing."
+        clean=focus.single_knot(revised,1)
+        self.assertNotIn("thought",clean)
+        self.assertIn("one single black ink knot",clean)
+        self.assertIn("Preserve the brown glasses.",clean)
+        self.assertNotEqual(clean,focus.single_knot(revised,2))
+        self.assertEqual(clean,focus.single_knot(clean,1))
+        self.assertEqual(focus.single_knot("Original action.",1),"Original action.")
+
+    def test_scope_guards_queue_resume_recovery_and_prior_approval(self):
+        s=self.s
+        other=self.scoped_fixture()
+        self.assertEqual([j["kind"] for j in s.claim(True,preview=True)],["upset"])
+        with s.connect() as c:
+            self.assertEqual(focus.progress(c)["total"],15)
+            with self.assertRaises(sqlite3.IntegrityError):
+                c.execute("UPDATE jobs SET state='rendering' WHERE id=?",(other,))
+        self.assertFalse(worker.learn_one(s))
+        self.assertFalse(priority.prioritize(s))
+        before=s.claim(False,1)[0]
+        self.assertEqual(before["origin"],"recheck")
+        self.assertEqual(s.get(before["original"])["decision"],"accept")
+        s.control("pause")
+        s.recover()
+        self.assertFalse(s.claim(False))
+        self.assertFalse(s.claim(True))
+        s.control("resume")
+        after=s.claim(False,1)[0]
+        self.assertEqual(before["id"],after["id"])
+        s.reviewed(after,review(after),"v","rules")
+        self.assertEqual(s.get(after["original"])["state"],"approved")
+        s.decide(after["id"],after["digest"],"accept")
+        self.assertEqual(s.get(after["original"])["state"],"archived")
+        self.assertEqual(s.get(after["original"])["decision"],"accept")
+        self.assertEqual(s.get(other)["state"],"queued")
+
+    def test_scope_stops_after_human_gate_and_never_drains_unrelated_work(self):
+        s=self.s
+        other=self.scoped_fixture()
+        with s.connect() as c:
+            self.assertFalse(focus.finish(c))
+        for n in range(5):
+            row=self.generate()
+            self.assertEqual(row["kind"],"upset")
+            s.reviewed(row,review(row,False),"v","rules")
+        self.assertEqual(s.get(row["id"])["state"],"panel")
+        self.assertFalse(s.claim(True))
+        for j in s.claim(False,20):
+            self.assertEqual(j["pid"],"p0001")
+            s.reviewed(j,review(j),"v","rules")
+        with s.connect() as c:
+            self.assertTrue(focus.finish(c))
+            self.assertEqual(focus.progress(c)["ready"],14)
+            self.assertEqual(focus.mode(c),"done")
+        self.assertEqual(len(desk.summary(s)["pending"]),14)
+        with s.connect(False) as c:
+            earlier=c.execute("SELECT id,digest FROM focus_jobs WHERE kind='upset' ORDER BY rev LIMIT 1").fetchone()
+        s.resolve(row["id"],earlier["id"],earlier["digest"],"accept")
+        self.assertEqual(desk.summary(s)["batch"]["complete"],1)
+        self.assertRaises(Conflict,s.control,"resume")
+        s.recover()
+        self.assertFalse(s.claim(True))
+        self.assertFalse(s.claim(False))
+        self.assertEqual(s.get(other)["state"],"queued")
 
     def test_parallel_sources_not_waiting_for_human(self):
         first = self.generate()
