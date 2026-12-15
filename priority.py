@@ -14,10 +14,12 @@ def prioritize(store):
             FROM jobs j JOIN people p USING(pid)
             JOIN jobs prev ON prev.pid=j.pid AND prev.kind=j.kind AND prev.rev=j.rev-1
             WHERE prev.decision='reject' AND j.state='queued' AND j.due<=unixepoch()
-            ORDER BY prev.decided,j.id LIMIT 1""").fetchone()
+            AND (j.kind!='neutral' OR ?=0)
+            ORDER BY prev.decided,j.id LIMIT 1""",(store.anchors_frozen(c),)).fetchone()
         if not r:
             return False
         job = dict(r)
+        store.prepare_render(c,job)
         c.execute("UPDATE jobs SET state='rendering',updated=unixepoch() WHERE id=?", (job["id"],))
     try:
         produce(store, job)

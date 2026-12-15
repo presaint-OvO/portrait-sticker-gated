@@ -118,7 +118,8 @@ def bootstrap(c):
 
 
 def remember(c,row,field,lesson):
-    if c.execute("SELECT 1 FROM examples WHERE job=?", (row["id"],)).fetchone():
+    if c.execute("""SELECT 1 FROM examples JOIN policies ON policy=key WHERE job=?
+                    AND (choice IS NULL OR choice!='new' OR scope='neutral')""", (row["id"],)).fetchone():
         return
     c.execute("INSERT OR IGNORE INTO lessons VALUES(?,?,?,?)",(row["id"],row["kind"],field,lesson))
 
@@ -130,14 +131,14 @@ def learn(c,row,result,field):
     for key in keys:
         propose(c,row["id"],key,TOPICS[key])
     level=delta.get("level")
-    if keys and level!="major":
-        return
     key=delta.get("topic","")
     if key:
         known=c.execute("SELECT * FROM policies WHERE key=? AND scope IN (?,?)",
                         (key,kind,kind if kind=="neutral" else "expressions")).fetchone()
         if known:
             c.execute("INSERT OR IGNORE INTO examples VALUES(?,?)",(row["id"],key))
+            if level=="minor" and known["scope"]=="expressions":
+                remember(c,row,field,result["lesson"])
             return
     if level=="major":
         c.execute("DELETE FROM lessons WHERE job=?",(row["id"],))
@@ -148,20 +149,38 @@ def learn(c,row,result,field):
         remember(c,row,field,result["lesson"])
 
 
+def current(c,scopes):
+    """Resolve overlapping signed clauses without modifying any choice or its history."""
+    chosen=[]
+    for row in c.execute("""SELECT p.* FROM policies p LEFT JOIN choices h
+                          ON p.key=h.policy AND p.revision=h.revision WHERE p.choice IS NOT NULL
+                          ORDER BY p.decided,h.rowid,p.key"""):
+        if row["scope"] not in scopes:
+            continue
+        field={"old":"baseline","new":"proposal","custom":"custom"}[row["choice"]]
+        item=dict(row,selected=row[field])
+        if row["scope"]=="crying" and row["title"]=="哭泣允许无散滴" and row["choice"]=="new":
+            chosen=[p for p in chosen if not (p["scope"]=="crying" and
+                    (p["key"]=="crying-streams" or p["title"]=="哭泣表情散滴数量控制"))]
+        if row["scope"]=="upset" and row["title"]=="烦躁符号改为缠绕思绪团" and row["choice"]=="new":
+            for p in chosen:
+                if p["key"]=="irritation" and p["choice"]=="new":
+                    p["selected"]=p["selected"].replace("头旁仅一条连续扭曲的波浪线贴纸，白边完整。","头旁仅一个符号，白边完整。")
+        chosen.append(item)
+    return chosen
+
+
 def effective(c,neutral,kinds):
     scopes={"neutral"} if neutral else (set(kinds)-{"neutral"})|{"expressions"}
-    notes=[]
-    for row in c.execute("""SELECT p.* FROM policies p LEFT JOIN choices h
-                          ON p.key=h.policy AND p.revision=h.revision ORDER BY p.decided,h.rowid,p.key"""):
-        if row["scope"] in scopes and row["choice"]:
-            field={"old":"baseline","new":"proposal","custom":"custom"}[row["choice"]]
-            notes.append(dict(kind=row["scope"],selected=row[field]))
+    notes=[dict(kind=r["scope"],selected=r["selected"]) for r in current(c,scopes)]
     counts={}
     for row in c.execute("""SELECT l.* FROM lessons l JOIN jobs j ON l.job=j.id
+                           WHERE NOT EXISTS(SELECT 1 FROM examples e JOIN policies p ON p.key=e.policy
+                             WHERE e.job=l.job AND p.choice IS NOT 'new')
                            ORDER BY j.decided DESC,j.id DESC"""):
         scope=row["scope"]
         item={"kind":scope,row["field"]:row["lesson"]}
-        if scope in scopes and counts.get(scope,0)<12 and item not in notes:
+        if scope in scopes and (scope!="neutral" or counts.get(scope,0)<12) and item not in notes:
             notes.append(item)
             counts[scope]=counts.get(scope,0)+1
     return notes

@@ -84,6 +84,7 @@ function panelList(){
   txt('caseCount',state.panels.length)
   renderPolicies()
   if(page!=='cases')return
+  drawCriteria()
   const cases=state.panels
   const key=JSON.stringify([cases,pickId])
   if(key!==caseKey){
@@ -109,24 +110,26 @@ function panelList(){
   }
   if(!pickId&&cases.length&&location.hash==='#cases'&&!resolving)showCase(cases[0].id)
 }
-function showCase(id,learn=false,policies=false){
+function showCase(id,learn=false,policies=false,criteria=false){
   if(!state?.panels)return
   const item=state.panels.find(x=>x.id===id)||state.panels[0]
-  const target=policies?'policies':learn?'learning':item?'pick-'+item.id:'cases'
+  const target=criteria?'criteria':policies?'policies':learn?'learning':item?'pick-'+item.id:'cases'
   window.history.replaceState(null,'','#'+target)
+  $('criteriaList').hidden=!criteria
+  $('criteriaTab').classList.toggle('chosen',criteria)
   $('policyList').hidden=!policies
   $('policyTab').classList.toggle('chosen',policies)
-  $('caseGallery').hidden=learn||policies
+  $('caseGallery').hidden=criteria||learn||policies
   $('learnList').hidden=!learn
-  $('caseFoot').hidden=learn||policies||!item
+  $('caseFoot').hidden=criteria||learn||policies||!item
   $('learnTab').classList.toggle('chosen',learn)
-  $('groupTab').classList.toggle('chosen',!learn&&!policies)
-  pickId=learn||policies?null:item?.id
+  $('groupTab').classList.toggle('chosen',!criteria&&!learn&&!policies)
+  pickId=criteria||learn||policies?null:item?.id
   pickVersion=pickData=null
   panelList()
   const serial=++pickRequest
   $('caseMain').scrollTop=0
-  if(learn||policies)return
+  if(criteria||learn||policies)return
   $('caseGallery').innerHTML=emptyRow(item?'正在读取各版图片…':'没有待复核的图片。同一组累计被 Agent 驳回至少 5 次，且最新版仍被驳回时才进入这里。')
   updatePick()
   if(!item)return
@@ -144,7 +147,7 @@ function showCase(id,learn=false,policies=false){
         '<button class="selectVersion" aria-pressed="false" data-select="'+v.id+'">选择 V'+v.rev+'</button>'+
         '<p>'+esc(reason)+'</p>'+(v.reason?'<p class="note">原初审 · '+esc(ai.evidence)+'</p>':'')+
         (v.repair?.review?.lesson?'<p class="note">复核重点 · '+esc(v.repair.review.lesson)+'</p>':'')+
-        checkHistory(v)+(fix?'<details><summary>修改建议</summary><p>'+esc(fix.replace(/^REPLACE: /,''))+'</p></details>':'')+'</section>'
+        checkHistory(v)+auditChecks(ai,v.kind)+(fix?'<details><summary>修改建议</summary><p>'+esc(fix.replace(/^REPLACE: /,''))+'</p></details>':'')+'</section>'
     }).join('')
     const ref=(label,path)=>'<button class="caseRef" data-zoom="/'+path+'/'+head.id+'"><img src="/'+path+'/'+head.id+'" alt="'+label+'"><small>'+label+'</small></button>'
     $('caseGallery').innerHTML='<div class="caseIntro"><div>'+ref('原图','source')+(head.parent?ref('锚点','anchor'):'')+'</div><div><h1>'+esc(head.pid)+' · '+esc(labelOf(head))+'</h1>'+
@@ -180,6 +183,7 @@ $('caseView').onclick=async e=>{
     pickVersion=pickVersion===id?null:id
     updatePick()
   }
+  if(b.id==='criteriaTab')showCase(null,false,false,true)
   if(b.id==='policyTab')showCase(null,false,true)
   if(b.dataset.rule){
     const box=b.closest('section')
@@ -225,4 +229,44 @@ async function resolvePanel(head,v,action,direction=''){
     if(page==='cases'&&head===pickId)showCase(null)
   }catch(e){toast(e.message);$('redirect').close();await refresh()}
   finally{resolving=false;updatePick();panelList();pollLive()}
+}
+
+function auditChecks(review,kind){
+  const c=review?.checks
+  if(!c)return ''
+  const label=kind==='crying'?'主泪珠 '+c.count+' · 散滴 '+c.drops:'外围符号 '+(c.count<0?'待核对':c.count)
+  const titles={face:'表情与嘴形',symbols:'符号与位置',edges:'贴纸边缘',identity:'人物与穿戴'}
+  return '<details class="checkAudit"><summary>逐项评审 · '+label+' · '+esc(review.criteria||'')+'</summary>'+
+    Object.entries(titles).map(([key,title])=>'<p><b>'+title+' · '+(c[key].ok?'符合':'待修正')+'</b>　'+esc(c[key].evidence)+'</p>').join('')+'</details>'
+}
+let criteriaKey='',loadingChecks=false
+async function drawCriteria(){
+  if(loadingChecks||page!=='cases'||$('criteriaList').hidden)return
+  loadingChecks=true
+  try{
+    const rows=await api('/api/criteria')
+    if(page!=='cases'||$('criteriaList').hidden)return
+    const key=JSON.stringify([rows,state.anchorsFrozen,state.counts.a_approved])
+    if(key===criteriaKey)return
+    const old=$('criteriaList').querySelector('details[open]')?.dataset.kind
+    const list=Object.entries(rows).sort((a,b)=>b[1].returns-a[1].returns)
+    const top=old||list[0][0]
+    const note=state.anchorsFrozen?'锚点已停止新增。当前使用 '+(state.counts.a_approved||0)+' 张已签收锚点。':''
+    $('criteriaList').innerHTML='<h1>表情评审规则</h1><p>'+note+' 退回后，同类图片立即增加对应部位的检查。改变通过标准的建议仍需在 <a href="#policies">策略选择</a> 中确认。规则冲突时以最新选择为准。</p>'+
+      list.map(([kind,r])=>{
+        const plan=r.plan
+        const picked=plan.active.filter(a=>a.selected)
+        const examples=[...new Set(Object.values(r.examples).flat())].sort((a,b)=>b-a).slice(0,5)
+        const bounds=plan.limits
+        const counts=bounds?(kind==='crying'?'每眼 1 条 · 散滴最多 '+plan.max_drops+' 滴':bounds[0]===bounds[1]?'符号 '+bounds[0]+' 个':'符号 '+bounds.join('–')+' 个'):''
+        const section=(title,items)=>items.length?'<h3>'+title+'</h3><ul>'+items.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul>':''
+        return '<details class="block" name="focusKind" data-kind="'+kind+'" '+(top===kind?'open':'')+'><summary><b>'+esc(state.labels[kind])+'</b><span>'+counts+'</span><small>人工退回 '+r.returns+' 次</small></summary><p>'+esc(plan.inspect)+'</p>'+
+          section('已确认的规则',picked.map(a=>a.selected))+
+          section('根据退回意见重点检查',plan.focus)+
+          section('复盘时补充的观察条件',plan.active.filter(a=>!a.selected).map(a=>a.reason||a.relaxed))+
+          '<div class="ruleSources"><small>规则版本 '+esc(r.stamp)+'</small>'+examples.map(id=>'<button data-chain="'+id+'">案例 #'+id+' ›</button>').join('')+'</div></details>'
+      }).join('')
+    criteriaKey=key
+  }catch(e){toast(e.message)}
+  finally{loadingChecks=false}
 }

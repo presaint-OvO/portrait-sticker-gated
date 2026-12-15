@@ -9,6 +9,7 @@ import subprocess
 import time
 
 import policy
+import expressions
 from upgrades import migrate_upset, refine_upset
 
 LIMIT = 5
@@ -151,7 +152,7 @@ class Store:
 
     def scan(self):
         with self.connect(False) as c:
-            if self.paused(c):
+            if self.paused(c) or self.anchors_frozen(c):
                 return
         work = self.qa / ".work"
         if not (work / "selected").is_dir():
@@ -176,7 +177,7 @@ class Store:
                     ready.append((pid, digest, pack(a), TEMPLATE.format(person=a["description"],
                                                                        possessive=a["possessive"])))
         with self.connect() as c:
-            if self.paused(c):
+            if self.paused(c) or self.anchors_frozen(c):
                 return
             c.executemany("INSERT OR IGNORE INTO people(pid,digest,ordinal) VALUES(?,?,?)", new)
             for pid, digest, a, prompt in ready:
@@ -225,6 +226,8 @@ class Store:
                       SELECT id FROM jobs WHERE json_extract(verdict,'$.verdict')='fail'
                       AND NOT EXISTS(SELECT 1 FROM json_each(verdict,'$.issues') WHERE value='human')""")
             policy.bootstrap(c)
+            expressions.install(c)
+            self.refresh_unsigned(c)
             # Migrate only unsigned selections. Archive the panel and its original
             # assessment before sending the existing pixels back to the critic.
             for row in list(c.execute("""SELECT p.*,j.pid,j.kind,j.verdict FROM panels p
@@ -235,6 +238,8 @@ class Store:
                 panel = dict(c.execute("SELECT * FROM panels WHERE head=?", (row["head"],)).fetchone())
                 self.recheck(c,row["head"],"migration",pack(panel))
                 c.execute("DELETE FROM panels WHERE head=? AND action IS NULL", (row["head"],))
+            if self.anchors_frozen(c):
+                self.hold_anchors(c)
 
     @staticmethod
     def failures(c, r):
@@ -251,6 +256,28 @@ class Store:
                   SELECT id,?,verdict,spec,repair,? FROM jobs WHERE id=?""",(source,panel,jid))
         c.execute("""UPDATE jobs SET state='review',due=0,errors=0,error='',updated=unixepoch()
                   WHERE id=?""",(jid,))
+
+    def refresh_unsigned(self,c,kind=None):
+        stamps={}
+        for j in list(c.execute("""SELECT id,kind,verdict FROM jobs WHERE state='pending'
+                AND decision IS NULL AND kind!='neutral' AND (? IS NULL OR kind=?)""",(kind,kind))):
+            if j["kind"] not in stamps:
+                stamps[j["kind"]]=expressions.profile(c,j["kind"])["stamp"]
+            if json.loads(j["verdict"]).get("criteria")!=stamps[j["kind"]]:
+                self.recheck(c,j["id"],"criteria")
+
+    def on_return(self,c,r):
+        if r["kind"]=="neutral":
+            if self.anchors_frozen(c):
+                self.hold_anchors(c)
+            return
+        row=c.execute("SELECT reason FROM jobs WHERE id=?",(r["id"],)).fetchone()
+        for key in expressions.concerns(r["kind"],row["reason"]):
+            if key in expressions.SIGNED:
+                c.execute("""INSERT OR IGNORE INTO examples(job,policy) SELECT ?,key FROM policies
+                          WHERE key=? OR (?='crying-streams' AND scope='crying' AND title='哭泣表情散滴数量控制')""",
+                          (r["id"],key,key))
+        self.refresh_unsigned(c,r["kind"])
 
     @staticmethod
     def panel(c, jid, cause):
@@ -300,10 +327,33 @@ class Store:
             else:
                 c.execute("""UPDATE jobs SET state='review',decision='reject',reason=?,decided=unixepoch(),
                            repair=NULL,updated=unixepoch() WHERE id=?""",(direction,head))
+                self.on_return(c,h)
             return self.paused(c)
 
     def paused(self, c):
         return bool(c.execute("SELECT 1 FROM settings WHERE k='paused' AND v='1'").fetchone())
+
+    @staticmethod
+    def anchors_frozen(c):
+        return bool(c.execute("SELECT 1 FROM settings WHERE k='anchors_frozen' AND v='1'").fetchone())
+
+    @staticmethod
+    def hold_anchors(c):
+        c.execute("""UPDATE jobs SET state=CASE state WHEN 'queued' THEN 'anchor_hold'
+                     ELSE 'anchor_review_hold' END WHERE kind='neutral' AND state IN ('queued','review')""")
+
+    def prepare_render(self,c,r):
+        if r["kind"]=="neutral":
+            if self.anchors_frozen(c):
+                raise Conflict("锚点生成已停止")
+            return
+        # A submitted graph, even one interrupted by a restart, has immutable inputs.
+        if r["errors"] or (self.folder(r)/"attempt.json").exists():
+            return
+        prompt=expressions.prepare(c,r,EMOTIONS[r["kind"]]["prompt"])
+        if prompt!=r["prompt"]:
+            c.execute("UPDATE jobs SET prompt=? WHERE id=? AND state='queued'",(prompt,r["id"]))
+            r["prompt"]=prompt
 
     def claim(self, render, size=4, preview=False, expressions_only=False, rechecks_only=False):
         with self.connect(not preview) as c:
@@ -328,7 +378,7 @@ class Store:
                 # No automatic judging or prompt writing. Only learn from human decisions.
                 sql += """ AND j.decision='reject' AND j.reason!=''
                            AND json_extract(j.repair,'$.rules_only') IS NOT 1"""
-            if expressions_only or (render and waiting.get(1,0)>=20):
+            if self.anchors_frozen(c) or expressions_only or (render and waiting.get(1,0)>=20):
                 sql += " AND j.kind!='neutral'"
             if render and waiting.get(0,0)>=24:
                 sql += " AND j.kind='neutral'"
@@ -364,6 +414,8 @@ class Store:
                                                and not r["errors"] and not r["reason"]][:size]
             for r in batch:
                 r["rules_only"] = rules_only
+                if render:
+                    self.prepare_render(c,r)
                 c.execute("UPDATE jobs SET state=?, updated=unixepoch() WHERE id=?", (active, r["id"]))
             return batch
 
@@ -396,6 +448,7 @@ class Store:
             c.execute("""UPDATE panels SET analysis=?,lesson=? WHERE head=? AND action='redirect'""",
                       (result["analysis"],result["lesson"],r["id"]))
             policy.learn(c,r,result,"reason")
+            self.refresh_unsigned(c,r["kind"])
             if paused:
                 c.execute("INSERT INTO deferred(job,action) VALUES(?,'repair')", (r["id"],))
 
@@ -410,6 +463,11 @@ class Store:
             job = c.execute("SELECT * FROM jobs WHERE id=? AND state='reviewing'", (r["id"],)).fetchone()
             if not job or job["digest"] != r["digest"]:
                 raise Conflict("过期评审")
+            if r.get("criteria") and not job["reason"]:
+                if expressions.profile(c,r["kind"])["stamp"]!=r["criteria"]:
+                    c.execute("UPDATE jobs SET state='review',updated=unixepoch() WHERE id=?",(r["id"],))
+                    return False
+                verdict=dict(verdict,criteria=r["criteria"])
             if verdict["verdict"]=="unsure" and c.execute(
                     "SELECT 1 FROM rechecks WHERE job=? AND source='unsure' AND completed IS NULL",
                     (r["id"],)).fetchone():
@@ -454,6 +512,7 @@ class Store:
                 c.execute("""UPDATE panels SET lesson=?,analysis=? WHERE head=? AND action='redirect'""",
                           (verdict.get("lesson"),verdict["evidence"],r["id"]))
                 policy.learn(c,r,verdict,"reason")
+                self.refresh_unsigned(c,r["kind"])
             if not job["reason"] and self.failures(c,r)>=LIMIT:
                 self.panel(c,r["id"],"fails")
                 return
@@ -517,11 +576,21 @@ class Store:
                 raise Conflict("这张图已经处理")
             if action == "accept":
                 self.release(c,r)
+            else:
+                self.on_return(c,r)
             return self.paused(c)
 
     def control(self, action, jid=None):
         with self.connect() as c:
-            if action in ("pause", "resume"):
+            if action in ("freeze_anchors","resume_anchors"):
+                c.execute("INSERT OR REPLACE INTO settings VALUES('anchors_frozen',?)",
+                          ("1" if action=="freeze_anchors" else "0",))
+                if action=="freeze_anchors":
+                    self.hold_anchors(c)
+                else:
+                    c.execute("""UPDATE jobs SET state=CASE state WHEN 'anchor_hold' THEN 'queued' ELSE 'review' END
+                                 WHERE kind='neutral' AND state IN ('anchor_hold','anchor_review_hold')""")
+            elif action in ("pause", "resume"):
                 c.execute("INSERT OR REPLACE INTO settings VALUES('paused',?)", ("1" if action == "pause" else "0",))
                 if action=="resume":
                     self.resume_deferred(c)
@@ -532,4 +601,6 @@ class Store:
                     raise Conflict("该任务已恢复")
             else:
                 raise ValueError("未知操作")
+            if self.anchors_frozen(c):
+                self.hold_anchors(c)
             return self.paused(c)

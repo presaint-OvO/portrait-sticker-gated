@@ -3,7 +3,7 @@ let page='inbox', liveState, activityKey='', trace, focus, compare, list=[], cur
 let loadedTotal=-1, fetching=false, listRequest=0, traceRequest=0, traceSignature='', searchTimer
 const navIds=['inbox','history','returns','monitor','cases']
 const stateName={queued:'等待生成',rendering:'正在生成',review:'等待初审',reviewing:'正在评审',pending:'待验收',approved:'人工通过',rejected:'评审退回',held:'冷却中',blocked:'处理异常'}
-Object.assign(stateName,{panel:'待复核',parked:'暂停重绘',archived:'已归档'})
+Object.assign(stateName,{anchor_hold:'锚点生成已停',anchor_review_hold:'锚点复评暂缓',panel:'待复核',parked:'暂停重绘',archived:'已归档'})
 const labelOf = r => state?.labels[r.kind]||r.kind
 const statusOf = r => r.decision==='reject'?'人工退回':(stateName[r.state]||'处理中')
 const colorOf = r => r.decision==='reject'||r.state==='rejected'?'red':r.state==='approved'?'ok':r.state==='pending'?'blue':''
@@ -28,9 +28,9 @@ function navigate(key){
 function readLocation(){
   if(!state) return
   const hash=location.hash.slice(1)
-  if(hash==='cases'||hash==='learning'||hash==='policies'||/^pick-\d+$/.test(hash)){
+  if(hash==='cases'||hash==='learning'||hash==='policies'||hash==='criteria'||/^pick-\d+$/.test(hash)){
     switchTo('cases')
-    showCase(Number(hash.split('-')[1]),hash==='learning',hash==='policies')
+    showCase(Number(hash.split('-')[1]),hash==='learning',hash==='policies',hash==='criteria')
     return
   }
   if(hash==='monitor'){switchTo('monitor');return}
@@ -94,7 +94,7 @@ function showLive(d){
     return '<div class="metric"><small>'+esc(name)+'</small><b>'+num+(total?' <small>/ '+total+'</small>':'')+'</b><small>'+esc(note)+'</small></div>'
   }
   const e=d.totals.find(t=>!t.anchor)||{}, c=state.counts
-  change($('metrics'),metric('锚点已通过',c.a_approved||0,(c.a_pending||0)+' 张待验收 · '+state.waiting+' 张等外观描述',state.total)+
+  change($('metrics'),metric(state.anchorsFrozen?'已签收锚点 · 停止新增':'锚点已通过',c.a_approved||0,state.anchorsFrozen?'只使用已签收的锚点生成表情':(c.a_pending||0)+' 张待验收 · '+state.waiting+' 张等外观描述',state.anchorsFrozen?0:state.total)+
     metric('已生成首版表情',e.done||0,'人工已通过 '+(c.e_approved||0)+' 张',e.total)+
     metric('近 15 分钟生成',d.stats.review?.n||0,'其中 '+(d.stats.review?.firsts||0)+' 张是首版表情')+
     metric('待验收 / 多版复核',state.pending.length+' / '+(state.panels?.length||0),(state.states.review||0)+' 张等评审 · '+(state.states.queued||0)+' 张等生成'))
@@ -258,7 +258,7 @@ function drawTrail(quiet=false){
     (r.verdict?'<a class="link" href="/pair/'+r.id+'">下载对比图</a>':'')+'</div></div>'+
     '<div class="track"><b>版本链 · '+v.length+' 版 · Agent 驳回 '+trace.failures+' 次</b><div class="row">'+(latest.id!==focus?'<button data-job="'+latest.id+'">查看最新版</button>':'')+(picks?'<label>对照 <select id="compareVersion">'+picks+'</select></label>':'')+'</div></div>'+
     '<div id="versions">'+versions+'</div>'+
-    checkHistory(r)+
+    checkHistory(r)+auditChecks(ai,r.kind)+
     (audit?'<p class="auditMessage">'+(audit.action==='accept'?'人工选中本版':'整组退回 · '+esc(audit.direction))+(audit.lesson?'　复盘建议 · '+esc(audit.lesson):'')+'</p>':'')+
     '<div class="triptych">'+picture(r,'输入照片',true)+picture(r,'当前 · V'+r.rev)+(other||r.decision==='reject'||r.state==='rejected'?picture(other,label):'')+'</div>'+
     '<div class="explain"><section class="block"><h3>'+who+' <small>'+formatTime(stamp,true)+'</small></h3><p>'+esc(r.reason||ai?.evidence||statusOf(r))+'</p>'+

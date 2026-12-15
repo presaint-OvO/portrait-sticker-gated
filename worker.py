@@ -7,6 +7,7 @@ import time
 
 from PIL import Image, ImageOps
 import judge
+import expressions
 import policy
 import render
 from store import EMOTIONS, PROMPTS, read, sha
@@ -99,7 +100,7 @@ def inputs(store, r):
                 recheck=dict(r).get("recheck"),topics=topics,active=active,
                 calibrated_rule=saved["review"]["lesson"] if saved.get("rules_only") else None,
                 previous_verdict=json.loads(r["verdict"]) if r["reason"] and r["verdict"] else None,
-                prior=history, target=EMOTIONS[r["kind"]]["prompt"] if anchor else "neutral",
+                prior=history, target=r["prompt"] if anchor else "neutral",
                 images=[photo, anchor, candidate] if anchor else [photo, candidate])
 
 
@@ -122,12 +123,24 @@ def assess(store, jobs):
         store.calibrated(r, result)
         logging.info("Calibrated %s from human feedback", data["key"])
         return
-    feedback = store.feedback(batch[0][0]["kind"] == "neutral", [r["kind"] for r,_ in batch])
+    feedback=[]
+    if batch[0][0]["kind"]=="neutral":
+        feedback=store.feedback(True,["neutral"])
+    else:
+        with store.connect(False) as c:
+            c.execute("BEGIN")
+            for r,data in batch:
+                current=expressions.profile(c,r["kind"])
+                data["plan"]=current["plan"]
+                r["criteria"]=current["stamp"]
+                data.pop("active",None)
     result, version, spec = judge.review([data for _, data in batch], feedback, store.home / "scratch")
     for r, data in batch:
         try:
             verdict = result[data["key"]]
-            store.reviewed(r, verdict, version, spec)
+            if store.reviewed(r, verdict, version, spec) is False:
+                logging.info("Criteria changed during review, requeued %s",data["key"])
+                continue
             logging.info("Review %s %s %s", data["key"], version, verdict["verdict"])
         except Exception as exc:
             logging.exception("Recording %s", r["id"])
@@ -173,6 +186,7 @@ def learn_one(store):
         out=judge.reconsider(inputs(store,row),json.loads(row['verdict']),store.home/'scratch')
         with store.connect() as c:
             policy.learn(c,row,out,"relaxed")
+            store.refresh_unsigned(c,row["kind"])
             c.execute("""UPDATE panels SET analysis=?,lesson=?,error='' WHERE head=?""",
                       (out["analysis"],out["lesson"],row["head"]))
     except Exception as exc:
@@ -185,11 +199,28 @@ def learn_one(store):
 
 def learning_loop(store, stop):
     while not stop.is_set():
+        feedback=None
         try:
-            if not learn_one(store):
+            if learn_one(store):
+                continue
+            # The visual diagnosis of a human return can run independently of the
+            # prompt repair backlog. A transactional claim keeps both lanes exclusive.
+            with store.connect() as c:
+                row=c.execute("""SELECT j.*,p.photo_digest,p.appearance FROM jobs j JOIN people p USING(pid)
+                       WHERE j.state='review' AND j.kind!='neutral' AND j.decision='reject'
+                       AND j.reason!='' AND j.repair IS NULL AND j.errors=0 AND j.due<=unixepoch()
+                       ORDER BY j.decided DESC,j.id DESC LIMIT 1""").fetchone()
+                if row:
+                    c.execute("UPDATE jobs SET state='reviewing',updated=unixepoch() WHERE id=?",(row["id"],))
+                    feedback=dict(row,rules_only=True)
+            if feedback:
+                assess(store,[feedback])
+            else:
                 stop.wait(5)
-        except Exception:
+        except Exception as exc:
             logging.exception("Learning queue")
+            if feedback:
+                store.error(feedback,False,exc)
             stop.wait(20)
 
 
@@ -204,7 +235,7 @@ def scan_loop(store, stop):
 def prefetch(store):
     """Copy verified first rounds in parallel with GPU repairs. Never submit GPU work here."""
     with store.connect(False) as c:
-        if store.paused(c):
+        if store.paused(c) or store.anchors_frozen(c):
             return
         room = 15 - c.execute("SELECT count(*) FROM jobs WHERE state='review'").fetchone()[0]
         if room < 3:
@@ -217,7 +248,7 @@ def prefetch(store):
         if not (store.qa / ".work/completed" / r["pid"] / "complete.json").exists():
             continue
         with store.connect() as c:
-            if store.paused(c):
+            if store.paused(c) or store.anchors_frozen(c):
                 return
             if not c.execute("UPDATE jobs SET state='rendering' WHERE id=? AND state='queued'", (r["id"],)).rowcount:
                 continue
@@ -271,7 +302,7 @@ if __name__ == "__main__":
         with storage.lock(s.home / "worker.lock"):
             signal, threads = start(s)
             with s.connect() as conn:
-                conn.execute("INSERT OR REPLACE INTO settings VALUES('engine','five-v5')")
+                conn.execute("INSERT OR REPLACE INTO settings VALUES('engine','expression-v6')")
             while not signal.is_set():
                 with s.connect() as conn:
                     conn.execute("INSERT OR REPLACE INTO settings VALUES('heartbeat',unixepoch())")

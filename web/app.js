@@ -39,7 +39,7 @@ function setGenerationMode(paused){
   $('pauseBtn').disabled=switching
   $('rulesLink').hidden=!paused
   $('light').className=state.online&&!paused?'':'off'
-  txt('runText',!state.online?'后台离线':paused?'生成已暂停':'管线运行中')
+  txt('runText',!state.online?'后台离线':paused?'生成已暂停':state.anchorsFrozen?'仅生成表情':'管线运行中')
   if(!changed)return
   txt('pauseLabel',paused?'恢复生成':'暂停生成')
   $('pauseBtn').title=paused?'恢复自动初审、生成和积压的重绘任务':'暂停新图及重绘，保留人工验收和评审规则校准'
@@ -265,6 +265,7 @@ $('details').onclick=()=>{
   panelMode='detail'
   txt('panelTitle','评审详情 · '+r.pid)
   $('content').innerHTML='<h3>原始评审依据</h3><p>'+esc(r.review.evidence)+'</p>'+
+    auditChecks(r.review,r.kind)+
     (r.review.inherited?'<h3>锚点已有差异</h3><p>'+esc(r.review.inherited)+'</p>':'')+
     '<h3>本版生成提示词</h3><pre>'+esc(r.prompt)+'</pre><p class="note">'+(r.origin==='cache'?'已校验的历史锚点':'本机生成')+' · 评审规范 '+esc(r.spec)+'</p>'
   $('panel').showModal()

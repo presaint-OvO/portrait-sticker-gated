@@ -23,6 +23,7 @@ import review_assist
 import worker
 import render
 import monitor
+import expressions
 from store import Store, Conflict, EMOTIONS, TEMPLATE, sha, pack, LEGACY, repair_prompt
 
 
@@ -701,6 +702,158 @@ class GateTest(unittest.TestCase):
             policy.choose(c,"demo","custom",1,"我的标准")
             self.assertEqual(c.execute("SELECT count(*) FROM choices").fetchone()[0],2)
             self.assertFalse(c.execute("PRAGMA foreign_key_check").fetchall())
+
+    def test_expression_only_is_durable_and_global_resume_does_not_thaw(self):
+        s=self.s
+        self.accept_anchor()
+        self.add_person("p0002")
+        s.scan()
+        s.control("freeze_anchors")
+        self.add_person("p0003")
+        s.scan()
+        s.control("pause")
+        self.assertFalse(s.claim(True))
+        s.control("resume")
+        s=Store(s.home,s.qa)
+        s.recover()
+        snap=desk.summary(s)
+        self.assertTrue(snap["anchorsFrozen"])
+        self.assertEqual(snap["total"],2)
+        self.assertEqual(snap["states"]["anchor_hold"],1)
+        self.assertEqual(snap["counts"]["e_queued"],15)
+        with patch.object(worker,"cached",side_effect=AssertionError("no anchor cache")):
+            worker.prefetch(s)
+        self.assertTrue(all(r["kind"]!="neutral" for r in s.claim(True,30,preview=True)))
+        s.control("resume_anchors")
+        self.assertFalse(desk.summary(s)["anchorsFrozen"])
+
+    def test_frozen_anchor_review_held_and_no_priority_bypass(self):
+        s=self.s
+        r=self.generate()
+        s.recover()
+        s.control("freeze_anchors")
+        self.assertFalse(s.claim(False))
+        self.assertEqual(s.get(r["id"])["state"],"anchor_review_hold")
+        with s.connect() as c:
+            c.execute("UPDATE jobs SET decision='reject',state='rejected',reason='修改发型' WHERE id=?",(r["id"],))
+            s.enqueue_revision(c,r,"another prompt")
+        self.assertFalse(s.claim(True))
+        with patch.object(priority,"produce") as draw:
+            self.assertFalse(priority.prioritize(s))
+            draw.assert_not_called()
+
+    def test_expression_inspection_is_immediate_and_catches_stale_decisions(self):
+        s=self.s
+        self.accept_anchor()
+        s.recover()
+        a=self.generate()
+        s.reviewed(a,review(a),"v","s")
+        with s.connect(False) as c:
+            old=expressions.profile(c,a["kind"])
+        s.decide(a["id"],a["digest"],"reject","镜框下方缺失，嘴巴过宽，贴纸白边不完整")
+        with s.connect(False) as c:
+            new=expressions.profile(c,a["kind"])
+        self.assertNotEqual(old["stamp"],new["stamp"])
+        self.assertTrue({"outline","mouth","glasses"}.issubset(new["examples"]))
+        self.assertIsNone(s.get(a["id"])["repair"])
+        self.assertNotIn("镜框下方缺失",str(new))
+        # A current result with a stale policy stamp must be re-read, without a vote.
+        b=self.s.claim(True)[0]
+        with patch.object(worker.render,"generate") as render_one:
+            def save(qa,source,parent,kind,prompt,folder,**kw):
+                folder.mkdir(parents=True)
+                Image.new("RGB",(768,768)).save(folder/(kind+".png"))
+            render_one.side_effect=save
+            worker.produce(s,b)
+        with s.connect() as c:
+            c.execute("UPDATE jobs SET state='reviewing' WHERE id=?",(b["id"],))
+        row=dict(s.get(b["id"]),photo_digest=b["photo_digest"],criteria="obsolete")
+        self.assertFalse(s.reviewed(row,review(row),"v2","s2"))
+        self.assertEqual(s.get(b["id"])["state"],"review")
+        self.assertEqual(desk.trail(s,b["id"])["failures"],0)
+
+    def test_numeric_evidence_and_missing_observations_block_approval(self):
+        self.s.recover()
+        with self.s.connect(False) as c:
+            for kind,count,drops,expected in (("confused",1,0,"pass"),("tired",4,0,"unsure"),
+                   ("happy",3,0,"pass"),("crying",2,0,"pass"),("crying",2,3,"pass"),
+                   ("crying",2,6,"unsure"),("crying",1,0,"unsure"),("upset",2,0,"unsure")):
+                r=dict(kind=kind,key="one",plan=expressions.profile(c,kind)["plan"])
+                checks={k:dict(ok=True,evidence="画面中已核对") for k in judge.VISUAL_KEYS}
+                checks.update(count=count,drops=drops)
+                v=dict(review(dict(kind=kind,pid="p0001",rev=1)),key="one",checks=checks)
+                result=judge.validate([r],dict(reviews=[v]))
+                self.assertEqual(result["one"]["verdict"],expected)
+            checks.pop("face")
+            self.assertRaises(ValueError,judge.validate,[r],dict(reviews=[v]))
+
+    def test_signed_rules_change_generation_and_preserve_submitted_work(self):
+        s=self.s
+        self.accept_anchor()
+        s.recover()
+        with s.connect() as c:
+            c.execute("INSERT INTO policies(key,scope,title,baseline,proposal,why) VALUES('test-knot','upset','烦躁符号改为缠绕思绪团','原','新','更新')")
+            policy.choose(c,"test-knot","new",0)
+            for kind,part in [("upset","tangled"),("confused","Two distinct"),("thinking","diagonally upward"),
+                              ("crying","each lower eyelid"),("frightened","original iris color")]:
+                r=dict(c.execute("SELECT * FROM jobs WHERE kind=?",(kind,)).fetchone())
+                s.prepare_render(c,r)
+                self.assertIn(part,r["prompt"])
+                self.assertNotIn("direct gaze",r["prompt"] if kind=="thinking" else "")
+            other=dict(c.execute("SELECT * FROM jobs WHERE kind='tired'").fetchone())
+            folder=s.folder(other)
+            folder.mkdir(parents=True)
+            (folder/"attempt.json").write_text("{}")
+            s.prepare_render(c,other)
+            self.assertEqual(other["prompt"],EMOTIONS["tired"]["prompt"])
+
+    def test_old_repairs_follow_counts_without_breaking_removals(self):
+        samples=[
+            ("proud","Keep all four yellow sparkles fully bordered.","Keep both yellow sparkles fully bordered."),
+            ("excited","Give each of the four floating yellow sparkles its own border.","Give each of the two floating yellow sparkles its own border."),
+            ("happy","Keep the eyes, four white-bordered sparkles and necklace.","Keep the eyes, two white-bordered sparkles and necklace."),
+            ("confused","Give all four question marks a solid white sticker outline.","Give both question marks a solid white sticker outline."),
+        ]
+        for kind,original,expected in samples:
+            self.assertEqual(expressions.align_counts(original,kind,[1,3]),expected)
+        for text in ["Remove four peripheral sparkles, leaving two four-point stars.",
+                     "Erase all four yellow stars. Add three small yellow four-point sparkles.",
+                     "Keep a white backing around all four tips and pointed valleys.",
+                     "Keep two yellow four-point sparkles."]:
+            self.assertEqual(expressions.align_counts(text,"happy",[1,3]),text)
+
+    def test_new_crying_range_keeps_history_without_repeating_the_old_constraint(self):
+        self.s.recover()
+        with self.s.connect() as c:
+            old="每眼一条主泪柱，允许1-3滴泪滴在泪柱下方，不得出现明显杂乱"
+            policy.choose(c,"crying-streams","custom",1,old)
+            c.execute("""INSERT INTO policies(key,scope,title,baseline,proposal,why)
+                         VALUES('no-drops','crying','哭泣允许无散滴',?,'每眼一条主泪柱，允许泪柱下方有0至3滴散滴。','避免误拦')""",(old,))
+            policy.choose(c,"no-drops","new",0)
+            plan=expressions.profile(c,"crying")["plan"]
+            self.assertEqual((plan["limits"],plan["max_drops"]),([2,2],3))
+            self.assertNotIn(old,str(plan["active"]))
+            self.assertIn("0至3滴",str(plan["active"]))
+            self.assertEqual(c.execute("SELECT custom FROM choices WHERE policy='crying-streams' AND revision=2").fetchone()[0],old)
+            policy.choose(c,"crying-streams","custom",2,"每眼一条主泪柱，允许0-2滴泪滴在泪柱下方")
+            self.assertEqual(expressions.profile(c,"crying")["plan"]["max_drops"],2)
+
+    def test_custom_selection_overrides_numeric_defaults(self):
+        s=self.s
+        s.recover()
+        with s.connect() as c:
+            policy.choose(c,"confused-quantity","custom",1,"允许1-2个问号")
+            self.assertEqual(expressions.profile(c,"confused")["plan"]["limits"],[1,2])
+            policy.choose(c,"confused-quantity","custom",2,"不限制问号数量")
+            self.assertIsNone(expressions.profile(c,"confused")["plan"]["limits"])
+            self.assertEqual(expressions.profile(c,"happy")["plan"]["limits"],[1,3])
+            policy.choose(c,"crying-streams","custom",1,"每眼一条主泪柱，允许0-3滴泪滴在泪柱下方，不得出现明显杂乱")
+            plan=expressions.profile(c,"crying")["plan"]
+            self.assertEqual((plan["limits"],plan["max_drops"]),([2,2],3))
+            base=EMOTIONS["crying"]["prompt"]
+            actual=expressions.prepare(c,dict(kind="crying",prompt=base),base)
+            self.assertIn("each lower eyelid",actual)
+            self.assertNotIn("splash droplets",actual)
 
     def test_fused_graph_preserves_raw_and_cutout(self):
         graph={"17":{"inputs":{"images":["16",0]}}}

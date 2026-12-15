@@ -31,7 +31,8 @@ def assist(store):
             return True
         rows = [dict(r) for r in c.execute("""SELECT j.*,p.photo_digest,p.appearance FROM jobs j JOIN people p USING(pid)
                 WHERE state='review' AND due<=unixepoch() AND (kind='neutral' OR reason!='')
-                ORDER BY (reason!='') DESC, (rev>1) DESC, updated, id LIMIT 5""")]
+                AND (kind!='neutral' OR ?=0)
+                ORDER BY (reason!='') DESC, (rev>1) DESC, updated, id LIMIT 5""",(store.anchors_frozen(c),))]
         if len(rows)<3 and not (rows and (rows[0]["reason"] or rows[0]["errors"])):
             n=c.execute("""SELECT count(*) FROM jobs WHERE state='review' AND kind!='neutral'
                         AND reason='' AND due<=unixepoch()""").fetchone()[0]

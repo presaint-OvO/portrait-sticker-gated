@@ -10,6 +10,7 @@
 </header>
 <div id="modeBar">
  <button id="strip" title="展开实时进度">正在获取任务状态…</button>
+ <a id="focusLink" href="#criteria">表情规则 ›</a>
  <a id="policyLink" href="#policies" hidden></a>
  <a id="rulesLink" href="#learning" hidden>评审复盘 ›</a>
  <button id="pauseBtn" disabled><span aria-hidden="true"></span><b id="pauseLabel">连接中</b></button>
@@ -18,11 +19,13 @@
  <aside>
   <button id="groupTab">待复核组<span>待选版</span></button>
   <button id="learnTab">评审复盘<span id="learnCount"></span></button>
+  <button id="criteriaTab">表情规则<span>15 类</span></button>
   <button id="policyTab">策略选择<span id="policyCount"></span></button>
   <div id="recheckMeter"></div>
   <div id="caseList"></div>
  </aside>
  <main id="caseMain">
+  <div id="criteriaList" hidden></div>
   <div id="policyList" hidden></div>
   <div id="caseGallery"></div><div id="learnList" hidden></div>
   <div id="caseFoot" hidden><strong id="pickHint"></strong><button id="noChoice" class="border">都不合适</button><button class="primary" id="selectPass" disabled>选中一版后通过</button></div>

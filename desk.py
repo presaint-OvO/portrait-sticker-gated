@@ -1,6 +1,7 @@
 """Loopback-only acceptance UI. Jobs keep running when the browser closes."""
 import argparse
 import policy
+import expressions
 from collections import Counter
 import io
 import json
@@ -43,7 +44,8 @@ def summary(store):
             count(CASE WHEN completed IS NULL AND state='reviewing' THEN 1 END) active,
             count(CASE WHEN completed IS NULL AND state='blocked' THEN 1 END) blocked,
             count(CASE WHEN json_extract(result,'$.verdict')='pass' THEN 1 END) passed
-            FROM rechecks JOIN jobs ON jobs.id=rechecks.job WHERE source='migration'""").fetchone())
+            FROM rechecks JOIN jobs ON jobs.id=rechecks.job WHERE source='migration'
+            AND (kind!='neutral' OR ?=0)""",(store.anchors_frozen(c),)).fetchone())
         fresh=dict(c.execute("""SELECT CASE WHEN kind='neutral' THEN 'anchor' ELSE 'expression' END,count(*)
                            FROM jobs WHERE state='review' AND verdict IS NULL GROUP BY kind='neutral'"""))
         deferred = dict(c.execute("SELECT action,count(*) FROM deferred GROUP BY action"))
@@ -70,6 +72,7 @@ def summary(store):
                        FROM jobs WHERE state='rejected' ORDER BY updated DESC,id DESC LIMIT 12""")
         decisions = dict(c.execute("SELECT decision,count(*) FROM jobs WHERE decision IS NOT NULL GROUP BY decision"))
         return dict(total=total, waiting=waiting or 0, states=states, counts=counts, labels=LABELS,
+                    anchorsFrozen=store.anchors_frozen(c),
                     panels=panels,learning=learning,deferred=deferred,policies=policies,rechecks=rechecks,fresh=fresh,
                     decisions=decisions, paused=store.paused(c), active=active, attention=attention,
                     online=bool(hb and time.time() - int(hb[0]) < 25), pending=pending, recent=recent, fixes=fixes)
@@ -221,6 +224,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     with store.connect() as c:
                         policy.choose(c,d["key"],d["choice"],d["revision"],d.get("custom"))
+                        scope=c.execute("SELECT scope FROM policies WHERE key=?",(d["key"],)).fetchone()[0]
+                        store.refresh_unsigned(c,None if scope=="expressions" else scope)
                         paused=store.paused(c)
                 except ValueError as exc:
                     return self.send({"error":str(exc)},status=400)
@@ -234,6 +239,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send((WEB / (path[1:] or "index.html")).read_bytes(), mime + "; charset=utf-8")
         if path == "/api/summary":
             return self.send(summary(store))
+        if path == "/api/criteria":
+            with store.connect(False) as c:
+                c.execute("BEGIN")
+                profiles={k:expressions.profile(c,k) for k in LABELS if k!="neutral"}
+            return self.send(profiles)
         if path == "/api/live":
             return self.send(live(store,self.server.monitor))
         if path == "/api/rejected":
