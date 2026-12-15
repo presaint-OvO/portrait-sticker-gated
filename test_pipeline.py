@@ -592,6 +592,116 @@ class GateTest(unittest.TestCase):
         s.decide(j["id"],j["digest"],"accept")
         self.assertEqual(desk.summary(s)["counts"]["e_queued"],15)
 
+    def test_irritation_in_template_repairs_and_review(self):
+        s=self.s
+        s.recover()
+        self.assertEqual(desk.summary(s)["labels"]["upset"],"烦躁")
+        for prompt in (EMOTIONS["upset"]["prompt"],repair_prompt("upset","REPLACE: Preserve tinted glasses.")):
+            for phrase in ("knitted brows","flat-topped round eyes","tiny wavy mouth","one isolated squiggle"):
+                self.assertIn(phrase,prompt)
+        spec=judge.instructions(False,s.feedback(False,["upset"]))
+        for phrase in ("烦躁","仅一条","虹膜","下半眼","短小","没有泪滴"):
+            self.assertIn(phrase,spec)
+        self.assertNotIn("委屈",spec)
+        self.assertIn("streaming blue tear drops",EMOTIONS["crying"]["prompt"].lower())
+        self.assertNotIn("下半眼",str(s.feedback(False,["crying"])))
+
+    def test_retire_legacy_upset_only_once_and_keep_signatures(self):
+        s=self.s
+        a=self.accept_anchor()
+        s.control("pause")
+        with s.connect() as c:
+            jid=c.execute("SELECT id FROM jobs WHERE kind='upset'").fetchone()[0]
+            old='Edit this same chibi sticker to express upset. Upset expression: unhappy eyes.'
+            c.execute("""UPDATE jobs SET prompt=?,state='approved',decision='accept',verdict=?,digest='old'
+                      WHERE id=?""",(old,pack(dict(verdict="fail",evidence="old")),jid))
+            c.execute("INSERT INTO panels(head,action,cause,chosen) VALUES(?,'accept','limit',?)",(jid,jid))
+            c.execute("INSERT INTO agent_fails(job) VALUES(?)",(jid,))
+            c.execute("INSERT INTO lessons VALUES(?,'upset','reason','obsolete')",(jid,))
+            policy.propose(c,jid,"old-topic",("upset","旧目标","old","obsolete","已变更"))
+            policy.choose(c,"old-topic","new",0)
+            c.execute("INSERT INTO rechecks(job,source,previous) VALUES(?,'migration','{}')",(jid,))
+        s.recover()
+        s.recover()
+        self.assertFalse(s.claim(True))
+        self.assertRaises(Conflict,s.get,jid)
+        self.assertEqual(s.get(a["id"])["decision"],"accept")
+        self.assertNotIn("obsolete",str(s.feedback(False,["upset"])))
+        with s.connect(False) as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM jobs WHERE parent=?",(a["id"],)).fetchone()[0],15)
+            self.assertEqual(c.execute("SELECT decision FROM retired_upset_jobs WHERE id=?",(jid,)).fetchone()[0],"accept")
+            self.assertEqual(c.execute("SELECT count(*) FROM retired_upset_choices").fetchone()[0],1)
+            self.assertFalse(c.execute("PRAGMA foreign_key_check").fetchall())
+            rows=c.execute("SELECT * FROM jobs WHERE kind='upset'").fetchall()
+            self.assertEqual(len(rows),1)
+            r=rows[0]
+            self.assertNotEqual(r["id"],jid)
+            self.assertEqual((r["state"],r["rev"],r["parent"]),("queued",1,a["id"]))
+            self.assertEqual(r["prompt"],EMOTIONS["upset"]["prompt"])
+            self.assertEqual(s.failures(c,r),0)
+            self.assertIn("upset-irritated",s.folder(r).parts)
+
+    def test_replace_unstarted_pilot_preserve_rendered_and_other_prompts(self):
+        s=self.s
+        a=self.accept_anchor()
+        first="Edit this same chibi sticker to show clear irritation and exasperation with furrowed brows."
+        with s.connect() as c:
+            c.execute("UPDATE jobs SET prompt=?,state='review',digest='rendered' WHERE kind='upset'",(first,))
+            c.execute("""INSERT INTO jobs(pid,kind,parent,rev,prompt,state) VALUES(?, 'upset',?,2,?,'queued')""",
+                      (a["pid"],a["id"],first))
+        s.recover()
+        with s.connect(False) as c:
+            self.assertEqual([r[0] for r in c.execute("SELECT prompt FROM jobs WHERE kind='upset' ORDER BY rev")],
+                             [first,EMOTIONS["upset"]["prompt"]])
+            self.assertEqual(c.execute("SELECT prompt FROM jobs WHERE kind='crying'").fetchone()[0],EMOTIONS["crying"]["prompt"])
+
+    def test_custom_policy_applies_verbatim_to_one_scope_and_can_switch(self):
+        s=self.s
+        s.recover()
+        rule="保留波浪线。\n不要按波峰数驳回。"
+        with s.connect() as c:
+            for bad in (None,"  ",[],55,"很"*501,"a\x00b"):
+                self.assertRaises(ValueError,policy.choose,c,"irritation","custom",1,bad)
+            policy.choose(c,"irritation","custom",1," "+rule+" ")
+            self.assertRaises(ValueError,policy.choose,c,"irritation","new",1)
+        s=Store(s.home,s.qa)
+        s.recover()
+        self.assertIn(dict(kind="upset",selected=rule),s.feedback(False,["upset"]))
+        self.assertNotIn("波峰数",str(s.feedback(False,["crying"])))
+        self.assertNotIn("波峰数",str(s.feedback(True)))
+        with s.connect() as c:
+            policy.choose(c,"irritation","old",2)
+            self.assertEqual(c.execute("SELECT custom FROM choices WHERE policy='irritation' AND revision=2").fetchone()[0],rule)
+        self.assertNotIn("波峰数",str(s.feedback(False,["upset"])))
+        with s.connect() as c:
+            policy.choose(c,"irritation","custom",3,"更新条件")
+        self.assertIn(dict(kind="upset",selected="更新条件"),s.feedback(False,["upset"]))
+
+    def test_upgrade_legacy_policy_schema_keeps_associations(self):
+        s=self.s
+        with s.connect(False) as c:
+            c.executescript("""
+                DROP TABLE examples;
+                DROP TABLE choices;
+                DROP TABLE policies;
+                CREATE TABLE policies(key TEXT PRIMARY KEY,scope TEXT,title TEXT,baseline TEXT,proposal TEXT,
+                 why TEXT,choice TEXT CHECK(choice IN ('old','new')),revision INTEGER DEFAULT 0,decided INTEGER);
+                CREATE TABLE choices(policy TEXT REFERENCES policies(key),revision INTEGER,choice TEXT,
+                 at INTEGER DEFAULT (unixepoch()),PRIMARY KEY(policy,revision));
+                CREATE TABLE examples(job INTEGER REFERENCES jobs(id),policy TEXT REFERENCES policies(key),
+                 PRIMARY KEY(job,policy));
+                INSERT INTO policies VALUES('demo','neutral','主题','原','新','区别','new',1,unixepoch());
+                INSERT INTO choices(policy,revision,choice) VALUES('demo',1,'new');
+                INSERT INTO examples VALUES(1,'demo');
+            """)
+        s=Store(s.home,s.qa)
+        with s.connect() as c:
+            self.assertEqual(policy.list_all(c)[0]["total"],1)
+            self.assertEqual(policy.effective(c,True,[])[0]["selected"],"新")
+            policy.choose(c,"demo","custom",1,"我的标准")
+            self.assertEqual(c.execute("SELECT count(*) FROM choices").fetchone()[0],2)
+            self.assertFalse(c.execute("PRAGMA foreign_key_check").fetchall())
+
     def test_fused_graph_preserves_raw_and_cutout(self):
         graph={"17":{"inputs":{"images":["16",0]}}}
         cut={"1":{},"2":{"inputs":{"input":["1",0]}},"6":{"inputs":{"images":["2",0]}}}
@@ -622,6 +732,11 @@ class GateTest(unittest.TestCase):
         self.assertTrue(json.loads(request("/api/policy",choice))["ok"])
         self.assertRaises(urllib.error.HTTPError,request,"/api/policy",choice)
         self.assertEqual(json.loads(request("/api/summary"))["policies"][0]["choice"],"new")
+        body=dict(key="demo",choice="custom",revision=1,custom="我的规则")
+        self.assertRaises(urllib.error.HTTPError,request,"/api/policy",dict(body,custom="  "))
+        self.assertTrue(json.loads(request("/api/policy",body))["ok"])
+        self.assertEqual(json.loads(request("/api/summary"))["policies"][0]["custom"],body["custom"])
+        self.assertEqual(s.feedback(True)[0]["selected"],body["custom"])
         self.assertEqual(json.loads(request("/api/live"))["rejected"],5)
         self.assertEqual(json.loads(request("/api/rejected?who=agent&pid=p0001"))["total"],5)
         self.assertEqual(len(json.loads(request("/api/trail/1"))["versions"]),5)

@@ -2,6 +2,34 @@
 let pickId=null, pickData=null, pickVersion=null, pickRequest=0, resolving=false, redirectTarget=null
 let caseKey='', learningKey=''
 let policyKey=''
+const ruleDrafts=new Map()
+function customEditor(x){
+  const chosen=x.choice==='custom'
+  const draft=ruleDrafts.get(x.key)
+  const text=draft?.text??x.custom??''
+  const stale=draft&&draft.revision!==x.revision
+  const label=chosen?'更新自定义规则':'采用自定义规则'
+  const disabled=!text.trim()||(chosen&&text.trim()===x.custom)
+  return '<div class="customRule'+(chosen?' adopted':'')+'">'+
+    '<label><b>自定义规则'+(chosen?'　✓ 已选':'')+'</b>'+
+    '<textarea rows="2" maxlength="500" data-editor="'+esc(x.key)+'" data-revision="'+x.revision+'" aria-label="'+esc(x.title)+'的自定义规则" placeholder="两个选项都不合适？写下你希望如何判定、哪些情况可以放行。">'+esc(text)+'</textarea></label>'+
+    '<div class="ruleActions"><span class="ruleHint">'+(stale?'策略已更新，草稿已保留，请核对后再提交。':chosen?'已用于后续评审，修改后请再次保存。':'仅对本条策略的适用范围生效。')+'</span>'+
+    '<small>'+text.length+' / 500</small><button class="primary" data-rule="'+esc(x.key)+'" data-revision="'+x.revision+'" data-choice="custom" '+(disabled?'disabled':'')+'>'+label+'</button></div></div>'
+}
+$('policyList').addEventListener('input',e=>{
+  const input=e.target
+  if(!input.matches('textarea[data-editor]'))return
+  const x=state.policies.find(row=>row.key===input.dataset.editor)
+  if(!x)return
+  const box=input.closest('.customRule')
+  const text=input.value
+  const unchanged=text===(x.custom||'')
+  if(unchanged)ruleDrafts.delete(x.key)
+  else ruleDrafts.set(x.key,{text,revision:+input.dataset.revision})
+  box.querySelector('small').textContent=text.length+' / 500'
+  box.querySelector('button').disabled=!text.trim()||(x.choice==='custom'&&text.trim()===x.custom)
+  box.querySelector('.ruleHint').textContent=unchanged?(x.choice==='custom'?'当前规则已生效':'仅对本条策略的适用范围生效。'):'草稿未提交，当前评审规则不变。'
+})
 const countLabel=x=>'Agent 驳回 '+x.failures+' 次'
 function checkHistory(r){
   return (r.checks||[]).map(x=>{
@@ -32,12 +60,24 @@ function renderPolicies(){
   const key=JSON.stringify(rows)
   if(policyKey===key)return
   policyKey=key
-  $('policyList').innerHTML='<h1>评审策略选择</h1><p>差异较大的建议先沿用原规则。选择从下一批评审生效，可以改选，已签收的图片不变。</p>'+
+  const focus=document.activeElement
+  const editing=focus?.dataset.editor
+  const scroll=$('caseMain').scrollTop
+  const start=focus?.selectionStart,end=focus?.selectionEnd
+  $('policyList').innerHTML='<h1>评审策略选择</h1><p>你可以沿用原规则、采用新规则，或直接写下判定标准。保存后从下一批评审生效，已签收的图片不变。</p>'+
     rows.map(x=>{
       const option=(v,label,text)=>'<button class="ruleOption" data-rule="'+esc(x.key)+'" data-revision="'+x.revision+'" data-choice="'+v+'" aria-pressed="'+(x.choice===v)+'" '+(x.choice===v?'disabled':'')+'><b>'+label+(x.choice===v?'　✓ 已选':'')+'</b><span>'+esc(text)+'</span></button>'
       return '<section class="block"><h3>'+esc(x.title)+' <span class="tag '+(x.choice?'ok':'blue')+'">'+(x.choice?'已确认':'待选择')+'</span></h3><p>'+esc(x.scope==='expressions'?'全部表情':labelOf({kind:x.scope}))+' · '+esc(x.why)+'</p>'+policyPreview(x)+'<div class="rulePair">'+option('old','沿用原规则',x.baseline)+option('new','采用新规则',x.proposal)+'</div>'+
-        '<div class="ruleSources"><small>'+x.total+' 条相关反馈</small>'+x.examples.map(j=>'<button data-chain="'+j.id+'" title="查看版本链"><img src="/thumb/'+j.id+'" alt="">'+esc(titleOf(j))+' ›</button>').join('')+'</div></section>'
+        customEditor(x)+'<div class="ruleSources"><small>'+x.total+' 条相关反馈</small>'+x.examples.map(j=>'<button data-chain="'+j.id+'" title="查看版本链"><img src="/thumb/'+j.id+'" alt="">'+esc(titleOf(j))+' ›</button>').join('')+'</div></section>'
     }).join('')+(rows.length?'':emptyRow('还没有需要选择的策略。'))
+  if(editing){
+    const input=Array.from($('policyList').querySelectorAll('textarea')).find(t=>t.dataset.editor===editing)
+    if(input){
+      input.focus({preventScroll:true})
+      input.setSelectionRange(start,end)
+      $('caseMain').scrollTop=scroll
+    }
+  }
 }
 function panelList(){
   if(!state?.panels)return
@@ -142,11 +182,19 @@ $('caseView').onclick=async e=>{
   }
   if(b.id==='policyTab')showCase(null,false,true)
   if(b.dataset.rule){
+    const box=b.closest('section')
+    const field=box.querySelector('textarea')
+    const choice=b.dataset.choice
+    const custom=choice==='custom'?field.value.trim():undefined
+    if(choice==='custom'&&!custom)return toast('请输入具体的评审规则')
     b.disabled=true
+    field.readOnly=true
     try{
-      await api('/api/policy',{key:b.dataset.rule,choice:b.dataset.choice,revision:+b.dataset.revision})
-      toast('已保存，从下一批评审开始使用')
+      await api('/api/policy',{key:b.dataset.rule,choice,revision:+b.dataset.revision,custom})
+      if(choice==='custom')ruleDrafts.delete(b.dataset.rule)
+      toast((choice==='custom'?'自定义规则':'选择')+'已保存，从下一批评审开始使用')
     }catch(e){toast(e.message);b.disabled=false}
+    finally{field.readOnly=false}
     await refresh()
   }
   if(b.id==='learnTab')showCase(null,true)

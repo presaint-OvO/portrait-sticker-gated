@@ -9,6 +9,7 @@ import subprocess
 import time
 
 import policy
+from upgrades import migrate_upset, refine_upset
 
 LIMIT = 5
 
@@ -132,6 +133,8 @@ class Store:
         self.db = self.home / "desk.sqlite3"
         with self.connect(False) as c:
             c.executescript(SCHEMA + policy.SCHEMA)
+        with self.connect() as c:
+            policy.upgrade(c)
 
     @contextmanager
     def connect(self, write=True):
@@ -190,7 +193,8 @@ class Store:
         return self.home / "photos" / (pid + ".png")
 
     def folder(self, r):
-        return self.home / "attempts" / r["pid"] / r["kind"] / str(r["rev"])
+        kind = "upset-irritated" if r["kind"]=="upset" else r["kind"]
+        return self.home / "attempts" / r["pid"] / kind / str(r["rev"])
 
     def image(self, r):
         return self.folder(r) / (r["kind"] + ".png")
@@ -213,6 +217,8 @@ class Store:
 
     def recover(self):
         with self.connect() as c:
+            migrate_upset(c, EMOTIONS["upset"]["prompt"])
+            refine_upset(c, EMOTIONS["upset"]["prompt"])
             c.execute("UPDATE jobs SET state='queued' WHERE state='rendering'")
             c.execute("UPDATE jobs SET state='review' WHERE state='reviewing'")
             c.execute("""INSERT OR IGNORE INTO agent_fails
@@ -429,7 +435,7 @@ class Store:
                 prompt = TEMPLATE.format(person=fix, possessive=json.loads(r["appearance"])["possessive"])
             else:
                 pose = r["kind"]=="thinking" and c.execute(
-                    "SELECT 1 FROM policies WHERE key='gaze' AND choice='new'").fetchone()
+                    "SELECT 1 FROM policies WHERE key='gaze' AND choice IN ('new','custom')").fetchone()
                 prompt = repair_prompt(r["kind"], fix, bool(pose))
             repeat=c.execute("SELECT 1 FROM jobs WHERE pid=? AND kind=? AND prompt=? AND state!='parked'",
                              (r["pid"], r["kind"], prompt)).fetchone()

@@ -5,15 +5,34 @@ import re
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS policies(
  key TEXT PRIMARY KEY, scope TEXT, title TEXT, baseline TEXT, proposal TEXT, why TEXT,
- choice TEXT CHECK(choice IN ('old','new')), revision INTEGER DEFAULT 0, decided INTEGER);
+ choice TEXT CHECK(choice IN ('old','new','custom')), revision INTEGER DEFAULT 0, decided INTEGER,
+ custom TEXT, CHECK(choice IS NOT 'custom' OR coalesce(length(trim(custom)),0) BETWEEN 1 AND 500));
 CREATE TABLE IF NOT EXISTS examples(
  job INTEGER REFERENCES jobs(id), policy TEXT REFERENCES policies(key), PRIMARY KEY(job,policy));
 CREATE TABLE IF NOT EXISTS lessons(
  job INTEGER PRIMARY KEY REFERENCES jobs(id), scope TEXT, field TEXT, lesson TEXT);
 CREATE TABLE IF NOT EXISTS choices(
  policy TEXT REFERENCES policies(key), revision INTEGER, choice TEXT, at INTEGER DEFAULT (unixepoch()),
- PRIMARY KEY(policy,revision));
+ custom TEXT, PRIMARY KEY(policy,revision));
 """
+
+
+def upgrade(c):
+    """Widen the old choice check while retaining references and decision history."""
+    if any(row[1]=="custom" for row in c.execute("PRAGMA table_info(policies)")):
+        return
+    names=("policies","examples","choices")
+    for name in names:
+        c.execute(f"ALTER TABLE {name} RENAME TO previous_{name}")
+    # executescript commits first. Keep the entire migration in the caller's transaction.
+    for statement in SCHEMA.split(";"):
+        if statement.strip():
+            c.execute(statement)
+    for name in names:
+        columns=",".join(x[1] for x in c.execute(f"PRAGMA table_info(previous_{name})"))
+        c.execute(f"INSERT INTO {name}({columns}) SELECT {columns} FROM previous_{name}")
+    for name in reversed(names):
+        c.execute(f"DROP TABLE previous_{name}")
 
 # User-selected expression criteria, persisted once and editable in the desk.
 TOPICS = {
@@ -132,9 +151,11 @@ def learn(c,row,result,field):
 def effective(c,neutral,kinds):
     scopes={"neutral"} if neutral else (set(kinds)-{"neutral"})|{"expressions"}
     notes=[]
-    for row in c.execute("SELECT * FROM policies ORDER BY decided,key"):
+    for row in c.execute("""SELECT p.* FROM policies p LEFT JOIN choices h
+                          ON p.key=h.policy AND p.revision=h.revision ORDER BY p.decided,h.rowid,p.key"""):
         if row["scope"] in scopes and row["choice"]:
-            notes.append(dict(kind=row["scope"],selected=row["proposal"] if row["choice"]=="new" else row["baseline"]))
+            field={"old":"baseline","new":"proposal","custom":"custom"}[row["choice"]]
+            notes.append(dict(kind=row["scope"],selected=row[field]))
     counts={}
     for row in c.execute("""SELECT l.* FROM lessons l JOIN jobs j ON l.job=j.id
                            ORDER BY j.decided DESC,j.id DESC"""):
@@ -147,7 +168,8 @@ def effective(c,neutral,kinds):
 
 
 def topics(c,kind):
-    return [dict(r) for r in c.execute("""SELECT key,title,proposal,choice FROM policies WHERE scope=? OR
+    return [dict(r) for r in c.execute("""SELECT key,title,CASE WHEN choice='custom' THEN custom
+             ELSE proposal END proposal,choice FROM policies WHERE scope=? OR
              (scope='expressions' AND ?!='neutral')""",(kind,kind))]
 
 
@@ -160,10 +182,17 @@ def list_all(c):
     return data
 
 
-def choose(c,key,choice,revision):
-    if choice not in ("old","new") or not isinstance(key,str) or type(revision)!=int:
+def choose(c,key,choice,revision,custom=None):
+    if choice not in ("old","new","custom") or not isinstance(key,str) or type(revision)!=int:
         raise ValueError("策略选项无效")
-    if not c.execute("""UPDATE policies SET choice=?,revision=revision+1,decided=unixepoch()
-                      WHERE key=? AND revision=?""",(choice,key,revision)).rowcount:
+    if choice=="custom":
+        if not isinstance(custom,str) or not 1<=len(custom.strip())<=500 or "\x00" in custom:
+            raise ValueError("请填写 1–500 字的自定义评审规则")
+        custom=custom.strip()
+    else:
+        custom=None
+    if not c.execute("""UPDATE policies SET choice=?,custom=coalesce(?,custom),revision=revision+1,
+                      decided=unixepoch() WHERE key=? AND revision=?""",(choice,custom,key,revision)).rowcount:
         raise ValueError("策略已更新，请刷新后再选")
-    c.execute("INSERT INTO choices(policy,revision,choice) VALUES(?,?,?)",(key,revision+1,choice))
+    c.execute("INSERT INTO choices(policy,revision,choice,custom) VALUES(?,?,?,?)",
+              (key,revision+1,choice,custom))

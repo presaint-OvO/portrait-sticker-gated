@@ -218,9 +218,12 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/resolve":
                 paused = store.resolve(int(d["head"]),int(d["id"]),d["digest"],d["action"],d.get("direction",""))
             elif path == "/api/policy":
-                with store.connect() as c:
-                    policy.choose(c,d["key"],d["choice"],d["revision"])
-                    paused=store.paused(c)
+                try:
+                    with store.connect() as c:
+                        policy.choose(c,d["key"],d["choice"],d["revision"],d.get("custom"))
+                        paused=store.paused(c)
+                except ValueError as exc:
+                    return self.send({"error":str(exc)},status=400)
             elif path == "/api/control":
                 paused = store.control(d["action"], d.get("id"))
             else:
