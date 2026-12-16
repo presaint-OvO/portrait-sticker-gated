@@ -99,14 +99,15 @@ function showLive(d){
   if(batch){
     const n=Object.keys(batch.groups).length, u=batch.upset, st=batch.states
     txt('stamp',formatTime(d.now)+' 更新 · '+(done?'本轮已截止':!online?'后台离线':d.paused?'本轮已暂停':'仅处理选定的 '+n+' 组，结束后自动停止'))
-    change($('metrics'),metric('烦躁已放行',(u.pending||0)+(u.approved||0),'优先生成 · '+(u.panel||0)+' 组待选版',n)+
+    change($('metrics'),(batch.retry?metric('已签收整组',batch.signed,'每组签满 15 张后自动拼成 4×4',n):metric('烦躁已放行',(u.pending||0)+(u.approved||0),'优先生成 · '+(u.panel||0)+' 组待选版',n))+
       metric('全部表情已放行',batch.complete,'每组 15 个表情',n)+
       metric('本轮已放行',batch.ready,'实际出图 '+batch.rendered+' 张，含重绘',batch.total)+
-      metric('待验收 / 多版复核',state.pending.length+' / '+state.panels.length,(st.review||0)+' 等评审 · '+(st.queued||0)+' 等出图 · '+(st.blocked||0)+' 异常'))
+      metric('本轮待验收 / 多版复核',(st.pending||0)+' / '+(st.panel||0),(st.review||0)+' 等评审 · '+(st.queued||0)+' 等出图 · '+(st.blocked||0)+' 异常'))
     change($('batchGroups'),Object.entries(batch.groups).map(([pid,k])=>{
       const ready=(k.pending||0)+(k.approved||0)
-      const label=[k.panel?k.panel+' 待选版':'',k.blocked?k.blocked+' 异常':'',k.feedback?k.feedback+' 已退回':'',k.pending?k.pending+' 待签收':''].filter(Boolean).join(' · ')
-      return '<button data-person="'+esc(pid)+'" '+(k.pending?'':'disabled')+'><b>'+esc(pid)+'</b><span>'+ready+' / 15</span><progress max="15" value="'+ready+'"></progress><small>'+esc(label||(ready===15?'已验收':done?'已截止':'处理中'))+'</small></button>'
+      const label=[(k.approved||0)+' 已签收',k.panel?k.panel+' 待选版':'',k.blocked?k.blocked+' 异常':'',k.feedback?k.feedback+' 已退回':'',k.pending?k.pending+' 待签收':''].filter(Boolean).join(' · ')
+      const sheet=batch.sheets?.includes(pid)
+      return '<button data-person="'+esc(pid)+'" '+(k.pending||k.panel||sheet?'':'disabled')+'><b>'+esc(pid)+'</b><span>'+ready+' / 15</span><progress max="15" value="'+ready+'"></progress><small>'+esc(label+(sheet?' · 下载 4×4':''))+'</small></button>'
     }).join(''))
   }else change($('metrics'),metric(state.anchorsFrozen?'已签收锚点 · 停止新增':'锚点已通过',c.a_approved||0,state.anchorsFrozen?'只使用已签收的锚点生成表情':(c.a_pending||0)+' 张待验收 · '+state.waiting+' 张等外观描述',state.anchorsFrozen?0:state.total)+
     metric('已生成首版表情',e.done||0,'人工已通过 '+(c.e_approved||0)+' 张',e.total)+
@@ -142,8 +143,11 @@ function showLive(d){
 $('liveView').addEventListener('click',async e=>{
   const b=e.target.closest('button')
   if(b?.dataset.person){
-    const j=state.pending.find(r=>r.pid===b.dataset.person)
+    const pid=b.dataset.person
+    const j=state.pending.find(r=>r.pid===pid), choice=state.panels.find(r=>r.pid===pid)
     if(j){window.history.replaceState(null,'','#inbox');switchTo('inbox');select(j.id)}
+    else if(choice)navigate('pick-'+choice.id)
+    else if(state.batch?.sheets?.includes(pid))location.href='/sheet/'+encodeURIComponent(pid)
     return
   }
   if(b?.dataset.job)navigate((state.panels?.some(p=>p.id===+b.dataset.job)?'pick-':'trail-')+b.dataset.job)

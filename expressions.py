@@ -33,14 +33,14 @@ WATCH = {
 DETAILS = {
     "confused":"问号须有完整弯钩和下方点，按完整问号个数计。检查嘴线两端是否多出折返褶皱。双眉对称本身不是错误。",
     "tired":"逐眼看闭眼线下是否自然衔接肤色，排查没有瞳孔的整块白色月牙，区分镜片反光。数 Z 字而非整组。Z 不应带下方的点。",
-    "thinking":"区分大云框与小泡。没有大框时数小泡，比较最大圆泡和可见虹膜的直径并写明，不将主云框按小泡评判。按选定的视线、手部例外和连接小泡白边规则检查。",
+    "thinking":"分开检查主云框、内部黑点和连接泡。分别写明主框和最大小泡相对虹膜的尺寸、是否压住头发、两眼视线与手势。",
     "crying":"主泪珠左右分别核对。区分泪柱末端和独立散滴，检查眉额、镜片、脸颊遮挡关系。",
-    "excited":"计外围星芒，不计眼内高光。保留瞳色和墨镜滤色。",
+    "excited":"计外围星芒，逐个数尖角。眼内单独区分高光和具象星星。保留瞳色和墨镜滤色。",
     "proud":"计外围闪星，不计眼内高光，确认眼睛结构。",
-    "frightened":"区分正常高光与重复瞳孔，检查瞳色、眼镜与嘴下多余液滴。",
+    "frightened":"分别写明眉心、睁眼、嘴角与开合，脸上独立泪珠数与位置，外围笔画方向、形状和填色。区分脸上的泪珠与头外的动势线。",
     "kissing":"检查单颗爱心与鼻嘴间隙、位置和尺度。",
     "upset":"核对上缘平直的圆眼、虹膜、短小嘴线与头旁唯一符号。符号形状按最新选择判断。",
-    "angry":"检查怒气符号缺笔、眼下不明白线和咬牙结构。",
+    "angry":"写明怒气符号方位、颜色、数量、相对虹膜大小和遮挡，检查瞳孔、眼下白线和咬牙结构。",
     "surprised":"检查感叹号的点、其他无意义符号和镜片。",
     "emotionally_touched":"泪珠挂在眼角，检查是否流成哭泣的泪柱，保持温柔微笑。透明镜片也要逐侧看下镜框，泪水被不透明框线遮挡，蓝色泪珠不能压在镜框上。",
     "happy":"数清外围星星，弧形笑眼和开口笑与兴奋区分。",
@@ -109,6 +109,14 @@ def limits(kind,rules):
                         return [lo,hi]
             if "数量" in r["title"] or "嘴宽与符号" in r["title"]:
                 return None
+    if kind=="angry" and enabled(rules,"anger-upper-right"):
+        return [1,1]
+    if kind=="emotionally_touched" and enabled(rules,"touched-four"):
+        return [1,4]
+    if kind=="happy" and enabled(rules,"happy-sparkles"):
+        return [1,4]
+    if kind=="excited" and enabled(rules,"excited-sparkles"):
+        return [2,4]
     if enabled(rules,kind+"-quantity"):
         return [1,3]
     if kind=="crying" and (enabled(rules,"crying-streams") or selected_title(rules,"哭泣允许无散滴")):
@@ -153,7 +161,7 @@ SYMBOL_WORDS={
 
 def align_counts(text,kind,bounds,*,template_start=None):
     """Correct explicit counts in older English repairs, leaving removal instructions intact."""
-    if kind not in SYMBOL_WORDS or not bounds or not 2<=bounds[1]<=3:
+    if kind not in SYMBOL_WORDS or not bounds or not 2<=bounds[1]<=4:
         return text
     words="zero one two three four five six seven eight nine ten eleven twelve".split()
     # Restrict adjectives to avoid mistaking "four-point" or "four tips" for four symbols.
@@ -195,11 +203,15 @@ def prepare(c,r,base):
         new=("Worried raised brows, sad eyes, a small natural wavy frown. One clear blue tear stream "
              "from each lower eyelid, behind any glasses. Keep the forehead and the space around the head clean. "
              "Keep the two streams simple and uncluttered.")
+    elif kind=="angry" and enabled(rules,"anger-upper-right"):
+        new="Sharp inward eyebrows, visible pupils and clenched cartoon teeth. A single tiny red anger burst with a yellow center in empty space at the upper right of the portrait."
     elif kind=="angry" and limits(kind,rules)==[1,2]:
         new="Sharp inward eyebrows, narrow glaring eyes and clenched cartoon teeth. One red anger starburst beside the head, with an intact outline."
+    elif kind=="frightened" and enabled(rules,"fear-rays"):
+        new="Scared wide eyes, original iris color, inner brows raised, small open downturned mouth. A single blue tear below one outer eye corner on the cheek. Two short hollow emphasis rays fan out on each side, black edges with white centers and tips pointing towards the face."
     elif kind=="frightened" and enabled(rules,"pupils"):
         new="Frightened, wide worried eyes with the original iris color, raised eyebrows, tense small open mouth. One blue sweat drop and short trembling lines beside the head."
-    elif kind=="excited" and selected_title(rules,"兴奋星芒数量限制"):
+    elif kind=="excited" and (selected_title(rules,"兴奋星芒数量限制") or enabled(rules,"excited-sparkles")):
         new="Excited wide sparkling eyes with the original iris color and bright catchlights, raised eyebrows, enthusiastic open grin. Two soft yellow four-point sparkles beside the head."
     elif kind=="emotionally_touched" and selected_title(rules,"感动泪滴限于眼角"):
         new="Soft watery eyes with a tiny glistening tear resting at the corner of the eye, dry cheeks, tender smile and a tiny heart. Any glasses rims remain continuous in front of the tears."
@@ -207,12 +219,14 @@ def prepare(c,r,base):
         new="Puzzled eyes, a slight brow quirk and a tiny natural unsure mouth with smooth corners. Two distinct black question marks beside the head, each with a curved hook and its own dot."
     elif kind=="tired" and enabled(rules,"tired-quantity"):
         new="Sleepy fully closed eyelids with uninterrupted skin tone directly beneath the lashes, relaxed eyebrows and small tired mouth. Three simple black Z letters without dots beside the head."
-    elif kind=="happy" and enabled(rules,"happy-quantity"):
+    elif kind=="happy" and (enabled(rules,"happy-quantity") or enabled(rules,"happy-sparkles")):
         new="Upward arc-shaped smiling eyes and a big joyful open grin with a red tongue. Two small yellow four-point sparkles beside the face."
     elif kind=="proud" and selected_title(rules,"得意表情的闪星数量限制"):
         new="Confident slight squint, raised eyebrows and a small self-satisfied smirk. Two small soft yellow four-point sparkles beside the head."
     elif kind=="thinking" and enabled(rules,"gaze") and enabled(rules,"dots"):
         new="Focused gently furrowed brows and a small thoughtful mouth. Both eyes glance diagonally upward together. A single cloud-shaped thought bubble contains three clear black dots."
+        if enabled(rules,"symbol-space") or enabled(rules,"symbol-scale"):
+            new="Gently knit brows, small thoughtful mouth. Both eyes glance diagonally upward together. Three separate tiny hollow circles in a rising trail in the white space above the right temple."
         prompt=prompt.replace("direct gaze when the eyes are open, ","")
     elif kind=="kissing" and selected_title(rules,"飞吻爱心尺寸容差"):
         new="Eyes softly closed, relaxed brows and puckered lips blowing a kiss. A small pink heart floats outside the right cheek with a clear gap from the face."
@@ -227,7 +241,23 @@ def prepare(c,r,base):
         prompt=prompt.replace(action,new.strip()+" ",1)
     if enabled(rules,"outline") and "white sticker border around each" not in prompt:
         prompt+=" Keep a complete white sticker border around each floating symbol."
-    if ("glasses" in {t for j in history(c,kind) for t in concerns(kind,j['reason'])}
+    if (enabled(rules,"symbol-space") or enabled(rules,"symbol-scale")) and kind!="crying":
+        # The artist sometimes illustrates a size reference as a separate eyeball.
+        # The critic alone compares with the actual iris in the anchor.
+        prompt=re.sub(r"(?:no (?:bigger|larger|wider|taller) than|smaller than|less than|below|under|"
+                      r"(?:three quarters|one half|half|two thirds)(?: of)?) "
+                      r"(?:(?:one|each|an?|the|visible|single|her|his|original|full|character's) )*"
+                      r"iris(?:['’]s|['’])?(?: (?:diameter|width|height|size))?\b",
+                      "under four percent of the image height",prompt,flags=re.I)
+        if "four percent of the image height" not in prompt:
+            prompt+=" Floating marks are miniature, each under four percent of the image height. Leave white space between marks and the character."
+    if kind in ("happy","excited","proud","emotionally_touched") and enabled(rules,"sparkle-tips"):
+        prompt=re.sub(r"\bdiamond(?:[- ]shaped)? (?=(?:four[- ]point|sparkle|star|glint|twinkle))",
+                      "flat four-tipped ",prompt,flags=re.I)
+        if re.search(r"\b(?:stars?|sparkles?|glints?|twinkles?)\b",prompt,re.I) and "uninterrupted yellow fill" not in prompt:
+            prompt+=" Each ✦ is flat with four concave sides and uninterrupted yellow fill. Dark ink only on its outer contour."
+    if (re.search(r"glasses|spectacles|eyewear",dict(r).get("appearance") or "",re.I)
+            and "glasses" in {t for j in history(c,kind) for t in concerns(kind,j['reason'])}
             and "Keep the lens tint" not in prompt):
         prompt+=" Keep the lens tint and both lower rims intact if glasses are present."
     return align_counts(prompt,kind,limits(kind,rules),template_start=template_start)

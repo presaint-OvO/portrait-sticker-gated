@@ -130,11 +130,11 @@ def live(store, monitor):
         if focus.mode(c):
             learning=0
             deferred={}
-            members={r[0] for r in c.execute("SELECT id FROM focus_jobs")}
+            members={r[0] for r in c.execute("SELECT id FROM auto_jobs")}
             held=[r for r in held if r["id"] in members]
             timeline=[r for r in timeline if r["id"] in members]
             waiting=rows("""SELECT id,pid,kind,rev,updated,reason,origin='recheck' AS recheck
-                          FROM focus_latest WHERE state='review' AND decision IS NULL
+                          FROM batch_latest WHERE state='review' AND decision IS NULL
                           ORDER BY (kind='upset') DESC,(origin='recheck'),updated,id LIMIT 6""")
             for r in active:
                 if r["state"]=="reviewing" and c.execute(

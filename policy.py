@@ -149,6 +149,17 @@ def learn(c,row,result,field):
         remember(c,row,field,result["lesson"])
 
 
+SUPERSEDED={
+    "symbol-scale":{"图案大小与间距","思考小气泡的尺寸上限","思考连接小泡的白边例外","飞吻爱心尺寸容差"},
+    "happy-sparkles":{"星星数量"},
+    "excited-sparkles":{"兴奋星芒数量限制"},
+    "fear-rays":{"害怕时眼角泪与两侧符号"},
+    "symbol-space":{"思考连接小泡的白边例外","飞吻爱心尺寸容差"},
+    "anger-upper-right":{"生气符号数量限制"},
+    "touched-four":{"感动外围符号限一至三个","感动下弯嘴、双滴泪与密集符号组合例外","感动含泪微笑与四心两星组合例外"},
+}
+
+
 def current(c,scopes):
     """Resolve overlapping signed clauses without modifying any choice or its history."""
     chosen=[]
@@ -159,6 +170,14 @@ def current(c,scopes):
             continue
         field={"old":"baseline","new":"proposal","custom":"custom"}[row["choice"]]
         item=dict(row,selected=row[field])
+        if row["key"]=="symbol-scale" and row["choice"]=="new":
+            for p in chosen:
+                if p["key"]=="anger-upper-right" and p["choice"]=="new":
+                    p["selected"]=p["selected"].replace("不大于虹膜，","尺寸按统一虹膜容差判断，")
+        if row["key"]=="sparkle-tips" and not scopes.intersection({"happy","excited","proud","emotionally_touched"}):
+            continue
+        if row["key"] in SUPERSEDED and row["choice"]!="old":
+            chosen=[p for p in chosen if p["title"] not in SUPERSEDED[row["key"]]]
         if row["scope"]=="crying" and row["title"]=="哭泣允许无散滴" and row["choice"]=="new":
             chosen=[p for p in chosen if not (p["scope"]=="crying" and
                     (p["key"]=="crying-streams" or p["title"]=="哭泣表情散滴数量控制"))]

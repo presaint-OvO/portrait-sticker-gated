@@ -19,6 +19,24 @@ WHEN NEW.state IN ('rendering','reviewing') AND EXISTS(SELECT 1 FROM settings WH
  AND (NOT EXISTS(SELECT 1 FROM settings WHERE k='focus' AND v='running')
    OR NOT EXISTS(SELECT 1 FROM focus_jobs WHERE id=NEW.id AND decision IS NULL))
 BEGIN SELECT RAISE(ABORT,'Outside active review batch'); END;
+CREATE TABLE IF NOT EXISTS followup_items(
+    pid TEXT,kind TEXT,base INTEGER NOT NULL REFERENCES jobs(id),
+    first_job INTEGER UNIQUE REFERENCES jobs(id),PRIMARY KEY(pid,kind),
+    FOREIGN KEY(pid,kind) REFERENCES focus_items(pid,kind));
+CREATE VIEW IF NOT EXISTS auto_jobs AS
+  SELECT j.* FROM focus_jobs j WHERE NOT EXISTS(SELECT 1 FROM followup_items)
+    OR EXISTS(SELECT 1 FROM followup_items x WHERE x.pid=j.pid AND x.kind=j.kind AND j.id>=x.first_job);
+CREATE TRIGGER IF NOT EXISTS followup_fence BEFORE UPDATE OF state ON jobs
+WHEN NEW.state IN ('rendering','reviewing') AND EXISTS(SELECT 1 FROM followup_items)
+ AND NOT EXISTS(SELECT 1 FROM auto_jobs WHERE id=NEW.id)
+BEGIN SELECT RAISE(ABORT,'Outside selected retry list'); END;
+CREATE VIEW IF NOT EXISTS signed_latest AS
+  SELECT j.*, CASE WHEN p.action='accept' THEN p.chosen
+                WHEN j.state='approved' AND j.decision='accept' THEN j.id END AS signed_id
+  FROM focus_latest j LEFT JOIN panels p ON p.head=j.id;
+CREATE VIEW IF NOT EXISTS batch_latest AS
+  SELECT j.* FROM signed_latest j WHERE NOT EXISTS(SELECT 1 FROM followup_items)
+    OR EXISTS(SELECT 1 FROM followup_items x WHERE x.pid=j.pid AND x.kind=j.kind);
 """
 
 def mode(c):
@@ -81,7 +99,7 @@ def begin(store, people):
 
 def recover(c):
     c.execute("""UPDATE jobs SET state=CASE state WHEN 'rendering' THEN 'queued' ELSE 'review' END
-                 WHERE id IN (SELECT id FROM focus_jobs WHERE state IN ('rendering','reviewing'))""")
+                 WHERE id IN (SELECT id FROM auto_jobs WHERE state IN ('rendering','reviewing'))""")
 
 
 def single_knot(prompt,attempt):
@@ -110,8 +128,8 @@ def single_knot(prompt,attempt):
         accent=("Only at the upper left, add a single small frustration mark, one open-ended black line "
                 "curled into two broad intersecting loops. Keep the curves airy and far apart.")
     else:
-        accent=("The only decoration is a single loose sideways figure-eight curl with a trailing curved end, "
-                "drawn in one thin black line just above the left eyebrow outside the hair silhouette.")
+        accent=("Draw one tiny asymmetric frustration scribble outside the upper left hairline. "
+                "A thin black wandering pen stroke crosses itself irregularly with plenty of white space.")
     return ("Edit this chibi sticker. Irritated face, knitted brows, flat upper lids over round irises, "
             "a tiny horizontal wavy mouth and dry cheeks. "+" ".join(face)+" "+accent+
             " Give it a continuous white die-cut rim. Leave the rest of the background entirely blank. "
@@ -123,13 +141,13 @@ def claim(store,c,render,size,preview):
         return []
     state,active=("queued","rendering") if render else ("review","reviewing")
     # Original images awaiting re-evaluation do not consume fresh rendering capacity.
-    if render and c.execute("""SELECT count(*) FROM focus_jobs WHERE state='review'
+    if render and c.execute("""SELECT count(*) FROM auto_jobs WHERE state='review'
                        AND origin='local' AND decision IS NULL""").fetchone()[0]>=24:
         return []
     rows=[dict(r) for r in c.execute("""SELECT j.*,p.digest source_hash,p.photo_digest,p.appearance,
               coalesce((SELECT source FROM rechecks a WHERE a.job=j.id AND completed IS NULL),
               CASE WHEN j.origin='recheck' THEN 'signed' END) recheck
-              FROM focus_jobs j JOIN people p ON j.pid=p.pid
+              FROM auto_jobs j JOIN people p ON j.pid=p.pid
               WHERE j.state=? AND j.decision IS NULL AND j.due<=unixepoch()
               ORDER BY (j.kind='upset') DESC, (j.id=j.first_job AND j.kind='upset') DESC,
                        (j.origin='recheck') ASC,j.updated,j.id LIMIT 48""",(state,))]
@@ -150,7 +168,7 @@ def claim(store,c,render,size,preview):
 
 
 def finish(c):
-    if mode(c)=="running" and not c.execute("""SELECT 1 FROM focus_jobs WHERE decision IS NULL
+    if mode(c)=="running" and not c.execute("""SELECT 1 FROM auto_jobs WHERE decision IS NULL
             AND state IN ('queued','rendering','review','reviewing','held') LIMIT 1""").fetchone():
         c.execute("UPDATE settings SET v='done' WHERE k='focus'")
         return True
@@ -176,9 +194,8 @@ def progress(c):
     groups={}
     counts=Counter()
     upset=Counter()
-    for r in c.execute("""SELECT j.pid,j.kind,CASE WHEN p.action='accept' THEN 'approved' ELSE j.state END state,
-                          j.decision FROM focus_latest j LEFT JOIN panels p ON p.head=j.id ORDER BY j.pid"""):
-        key="feedback" if r["decision"]=="reject" else r["state"]
+    for r in c.execute("SELECT pid,kind,state,decision,signed_id FROM batch_latest ORDER BY pid"):
+        key="approved" if r["signed_id"] else "feedback" if r["decision"]=="reject" else r["state"]
         counts[key]+=1
         groups.setdefault(r["pid"],Counter())[key]+=1
         if r["kind"]=="upset":
@@ -186,4 +203,6 @@ def progress(c):
     return dict(mode=status,groups=groups,states=counts,upset=upset,total=sum(counts.values()),
                 ready=sum(counts[k] for k in ("pending","approved")),
                 complete=sum(g["pending"]+g["approved"]==15 for g in groups.values()),
-                rendered=c.execute("SELECT count(*) FROM focus_jobs WHERE origin='local' AND digest IS NOT NULL").fetchone()[0])
+                retry=bool(c.execute("SELECT 1 FROM followup_items").fetchone()),
+                signed=sum(g["approved"]==15 for g in groups.values()),
+                rendered=c.execute("SELECT count(*) FROM auto_jobs WHERE origin='local' AND digest IS NOT NULL").fetchone()[0])

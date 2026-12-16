@@ -11,6 +11,7 @@ import expressions
 import focus
 import policy
 import render
+import sheets
 from store import EMOTIONS, PROMPTS, read, sha
 
 
@@ -155,8 +156,10 @@ def loop(store, render_mode, stop, expressions_only=False, rechecks_only=False):
             if not render_mode:
                 # Coalesce arrivals briefly so consecutive GPU outputs share one CLI session.
                 with store.connect(False) as c:
-                    pending = c.execute("""SELECT count(*),min(updated),max(reason!='') FROM jobs
-                                WHERE state='review' AND due<=unixepoch()""").fetchone()
+                    table="auto_jobs" if focus.mode(c) else "jobs"
+                    criteria="AND decision IS NULL" if table=="auto_jobs" else ""
+                    pending = c.execute(f"""SELECT count(*),min(updated),max(reason!='') FROM {table}
+                                WHERE state='review' AND due<=unixepoch() {criteria}""").fetchone()
                 if 0 < pending[0] < 3 and time.time()-pending[1] < 12 and not pending[2]:
                     stop.wait(2)
                     continue
@@ -319,6 +322,12 @@ if __name__ == "__main__":
                         logging.info("Selected batch complete. All automatic claims stopped.")
                     if conn.execute("DELETE FROM settings WHERE k='drain' AND v='1'").rowcount:
                         signal.set()
+                if not signal.is_set():
+                    try:
+                        for path in sheets.export_ready(s):
+                            logging.info("Signed sheet %s",path.name)
+                    except Exception:
+                        logging.exception("Exporting signed sheets")
                 signal.wait(5)
             for thread in threads:
                 thread.join()

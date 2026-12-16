@@ -25,6 +25,8 @@ import render
 import monitor
 import expressions
 import focus
+import followup
+import sheets
 from store import Store, Conflict, EMOTIONS, TEMPLATE, sha, pack, LEGACY, repair_prompt
 
 
@@ -97,6 +99,98 @@ class GateTest(unittest.TestCase):
         self.assertNotEqual(clean,focus.single_knot(revised,2))
         self.assertEqual(clean,focus.single_knot(clean,1))
         self.assertEqual(focus.single_knot("Original action.",1),"Original action.")
+        self.assertNotIn("figure-eight",focus.single_knot(revised,4))
+
+    def test_followup_only_replaces_unsigned_and_exports_chosen(self):
+        s=self.s
+        self.scoped_fixture()
+        for n in range(5):
+            row=self.generate()
+            s.reviewed(row,review(row,False),"v","rules")
+            if n==0:
+                pick=row
+        s.resolve(row["id"],pick["id"],pick["digest"],"accept")
+        for j in s.claim(False,20):
+            s.reviewed(j,review(j),"v","rules")
+            if j["kind"]=="angry":
+                s.decide(j["id"],j["digest"],"reject","怒气符号太大")
+                base=j["id"]
+            else:
+                s.decide(j["id"],j["digest"],"accept")
+        with s.connect() as c:
+            self.assertTrue(focus.finish(c))
+        batch=followup.begin(s,["p0001"])
+        self.assertEqual(batch["states"],{"approved":14,"queued":1})
+        self.assertRaises(ValueError,followup.begin,s,["p0001"])
+        with s.connect() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM auto_jobs").fetchone()[0],1)
+            self.assertIsNone(sheets.approved(c,"p0001"))
+            self.assertRaises(sqlite3.IntegrityError,c.execute,
+                              "UPDATE jobs SET decision=NULL,state='reviewing' WHERE id=?",(base,))
+        r=self.generate()
+        self.assertEqual(r["kind"],"angry")
+        self.assertIn("upper right",r["prompt"])
+        s.reviewed(r,review(r),"v","rules")
+        with s.connect() as c:
+            self.assertTrue(focus.finish(c))
+            self.assertIsNone(sheets.approved(c,"p0001"))
+        self.assertFalse(sheets.export_ready(s))
+        s.decide(r["id"],r["digest"],"accept")
+        with s.connect(False) as c:
+            signed=sheets.approved(c,"p0001")
+            self.assertEqual(len(signed),15)
+            self.assertIn(pick["id"],{r["id"] for r in signed})
+            self.assertEqual(focus.progress(c)["signed"],1)
+
+    def test_followup_resets_failure_budget_without_losing_previous_panel(self):
+        s=self.s
+        self.scoped_fixture()
+        for n in range(5):
+            j=self.generate()
+            s.reviewed(j,review(j,False),"v","rules")
+        for r in s.claim(False,20):
+            s.reviewed(r,review(r),"v","rules")
+            s.decide(r["id"],r["digest"],"accept")
+        with s.connect() as c:
+            self.assertTrue(focus.finish(c))
+        followup.begin(s,["p0001"])
+        self.assertEqual(s.get(j["id"])["state"],"archived")
+        with s.connect(False) as c:
+            self.assertEqual(s.failures(c,j),0)
+        for n in range(5):
+            r=self.generate()
+            s.reviewed(r,review(r,False),"v","rules")
+            self.assertEqual(s.get(r["id"])["state"],"panel" if n==4 else "rejected")
+        self.assertEqual(len(desk.summary(s)["panels"]),1)
+        s.resolve(r["id"],j["id"],j["digest"],"accept")
+        self.assertEqual(desk.summary(s)["batch"]["signed"],1)
+
+    def test_confirmed_symbol_limits_and_local_fixes(self):
+        self.s.recover()
+        with self.s.connect() as c:
+            followup.install(c)
+            self.assertEqual(expressions.profile(c,"angry")["plan"]["limits"],[1,1])
+            self.assertEqual(expressions.profile(c,"emotionally_touched")["plan"]["limits"],[1,4])
+            self.assertEqual(expressions.profile(c,"happy")["plan"]["limits"],[1,4])
+            self.assertEqual(expressions.profile(c,"excited")["plan"]["limits"],[2,4])
+            self.assertIn("稍大",pack(expressions.profile(c,"angry")["plan"]))
+            self.assertNotIn("不大于虹膜",pack(expressions.profile(c,"angry")["plan"]))
+            self.assertNotIn("四尖菱形",pack(expressions.profile(c,"tired")["plan"]))
+            self.assertIn("黑色线条",pack(expressions.profile(c,"excited")["plan"]))
+            fear=pack(expressions.profile(c,"frightened")["plan"])
+            self.assertIn("实心短放射",fear)
+            self.assertIn("独立小蓝泪",fear)
+            self.assertNotIn("不得流到脸颊",fear)
+            self.assertNotIn("if glasses are present",expressions.prepare(c,dict(
+                kind="excited",prompt="Excited, smiling.",appearance="Short dark hair."),EMOTIONS["excited"]["prompt"]))
+            r=dict(kind="proud",prompt="Give two diamond sparkles smaller than one iris.")
+            text=expressions.prepare(c,r,EMOTIONS["proud"]["prompt"])
+            self.assertIn("uninterrupted yellow fill",text)
+            self.assertNotIn("one iris",text)
+            self.assertNotIn("diamond",text)
+            policy.choose(c,"anger-upper-right","custom",1,"只检查怒气是否清楚")
+            followup.install(c)
+            self.assertIsNone(expressions.profile(c,"angry")["plan"]["limits"])
 
     def test_scope_guards_queue_resume_recovery_and_prior_approval(self):
         s=self.s

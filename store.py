@@ -250,7 +250,9 @@ class Store:
         if focus.mode(c) and c.execute("SELECT 1 FROM focus_items WHERE pid=? AND kind=?",
                                       (r["pid"],r["kind"])).fetchone():
             return c.execute("""SELECT count(*) FROM focus_jobs j JOIN agent_fails f ON j.id=f.job
-                              WHERE j.pid=? AND j.kind=?""",(r["pid"],r["kind"])).fetchone()[0]
+                              LEFT JOIN followup_items x ON x.pid=j.pid AND x.kind=j.kind
+                              WHERE j.pid=? AND j.kind=? AND (x.first_job IS NULL OR j.id>=x.first_job)""",
+                             (r["pid"],r["kind"])).fetchone()[0]
         return c.execute("""SELECT count(*) FROM jobs j JOIN agent_fails f ON j.id=f.job
                          WHERE j.pid=? AND j.kind=?""",(r["pid"],r["kind"])).fetchone()[0]
 
@@ -272,7 +274,7 @@ class Store:
             return
         for j in list(c.execute("""SELECT id,kind,verdict FROM jobs WHERE state='pending'
                 AND decision IS NULL AND kind!='neutral' AND (? IS NULL OR kind=?)
-                AND (? IS NULL OR id IN (SELECT id FROM focus_jobs))""",(kind,kind,scope))):
+                AND (? IS NULL OR id IN (SELECT id FROM auto_jobs))""",(kind,kind,scope))):
             if j["kind"] not in stamps:
                 stamps[j["kind"]]=expressions.profile(c,j["kind"])["stamp"]
             if json.loads(j["verdict"]).get("criteria")!=stamps[j["kind"]]:
@@ -614,7 +616,7 @@ class Store:
                         raise Conflict("本轮已截止，其余队列仍暂停")
                     c.execute("UPDATE settings SET v=? WHERE k='focus'",("paused" if action=="pause" else "running",))
                     return self.paused(c)
-                if action!="retry" or not c.execute("SELECT 1 FROM focus_latest WHERE id=? AND state='blocked'",(jid,)).fetchone():
+                if action!="retry" or not c.execute("SELECT 1 FROM auto_jobs WHERE id=? AND state='blocked' AND id IN (SELECT id FROM focus_latest)",(jid,)).fetchone():
                     raise Conflict("不在本轮可重试范围")
                 if status=="done":
                     c.execute("UPDATE settings SET v='running' WHERE k='focus'")

@@ -2,6 +2,7 @@
 import argparse
 import policy
 import expressions
+import sheets
 import focus as scoped
 from collections import Counter
 import io
@@ -75,17 +76,20 @@ def summary(store):
         batch=scoped.progress(c)
         if batch:
             states=batch["states"]
-            pending=rows("""SELECT id,pid,kind,rev,updated,origin,original FROM focus_latest
+            batch["sheets"]=[pid for pid,g in batch["groups"].items()
+                             if g["approved"]==15 and (sheets.directory(store)/(pid+"_4x4.png")).is_file()]
+            pending=rows("""SELECT id,pid,kind,rev,updated,origin,original FROM batch_latest
                          WHERE state='pending' ORDER BY pid,(kind='upset') DESC,first_job""")
             members={r[0] for r in c.execute("SELECT id FROM focus_jobs")}
             panels=[j for j in panels if j["id"] in members]
-            attention=[j for j in attention if j["id"] in members]
+            panels.sort(key=lambda j:j["pid"] not in batch["groups"])
+            attention=[j for j in attention if j["id"] in members and j["pid"] in batch["groups"]]
             learning=[j for j in learning if j["id"] in members]
-            fresh={"expression":c.execute("""SELECT count(*) FROM focus_jobs WHERE state='review'
+            fresh={"expression":c.execute("""SELECT count(*) FROM auto_jobs WHERE state='review'
                         AND origin='local' AND decision IS NULL""").fetchone()[0]}
             rechecks=dict(c.execute("""SELECT count(*) total,count(verdict) done,
                       sum(state='reviewing') active,sum(state='blocked') blocked,
-                      sum(json_extract(verdict,'$.verdict')='pass') passed FROM focus_jobs
+                      sum(json_extract(verdict,'$.verdict')='pass') passed FROM auto_jobs
                       WHERE origin='recheck'""").fetchone())
         return dict(total=total, waiting=waiting or 0, states=states, counts=counts, labels=LABELS,
                     batch=batch,
@@ -263,6 +267,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(profiles)
         if path == "/api/live":
             return self.send(live(store,self.server.monitor))
+        match=re.fullmatch(r"/sheet/(p[0-9]+)",path)
+        if match:
+            pid=match[1]
+            with store.connect(False) as c:
+                allowed=sheets.approved(c,pid)
+            file=sheets.directory(store)/(pid+"_4x4.png")
+            if not allowed or not file.is_file():
+                return self.send({"error":"本组尚未签满或拼图尚未导出"},status=404)
+            return self.send(file.read_bytes(),"image/png",filename=file.name)
         if path == "/api/rejected":
             return self.send(rejected(store,parse_qs(urlsplit(self.path).query)))
         match = re.fullmatch(r"/api/trail/(\d+)",path)
@@ -272,7 +285,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(export(store), filename="sticker-reviews.json")
         if path == "/pending.zip":
             with store.connect(False) as c:
-                source="focus_latest" if scoped.mode(c) else "jobs"
+                source="batch_latest" if scoped.mode(c) else "jobs"
                 ids = [r[0] for r in c.execute(f"SELECT id FROM {source} WHERE state='pending' ORDER BY updated,id LIMIT 50")]
             data = io.BytesIO()
             with zipfile.ZipFile(data, "w") as z:
