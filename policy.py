@@ -1,5 +1,6 @@
 """Only compatible, scoped lessons and explicit choices reach the critic."""
 import hashlib
+import json
 import re
 
 SCHEMA = """
@@ -117,14 +118,22 @@ def bootstrap(c):
             remember(c,row,"reason",row["learned"])
 
 
+def rules_changed(c):
+    # This flag rolls back with the user's decision. Never publish a failed edit.
+    c.execute("""INSERT OR REPLACE INTO settings SELECT 'rules_dirty','1'
+                 WHERE EXISTS(SELECT 1 FROM settings WHERE k='rulebook_id')""")
+
+
 def remember(c,row,field,lesson):
     if c.execute("""SELECT 1 FROM examples JOIN policies ON policy=key WHERE job=?
                     AND (choice IS NULL OR choice!='new' OR scope='neutral')""", (row["id"],)).fetchone():
         return
     c.execute("INSERT OR IGNORE INTO lessons VALUES(?,?,?,?)",(row["id"],row["kind"],field,lesson))
+    rules_changed(c)
 
 
 def learn(c,row,result,field):
+    rules_changed(c)
     kind=row["kind"]
     keys=list(matches(kind,row["reason"]))
     delta=result.get("delta") or {}
@@ -160,12 +169,21 @@ SUPERSEDED={
 }
 
 
+def confirmed(c):
+    rows=list(c.execute("""SELECT p.* FROM policies p LEFT JOIN choices h
+                          ON p.key=h.policy AND p.revision=h.revision WHERE p.choice IS NOT NULL
+                          ORDER BY p.decided,h.rowid,p.key"""))
+    # Older clean installs seeded a duplicate of the separately confirmed tear rule.
+    # Keep its history and any user edit, but omit the untouched factory copy.
+    if any(r["scope"]=="crying" and r["title"]=="哭泣表情散滴数量控制" for r in rows):
+        rows=[r for r in rows if not (r["key"]=="crying-streams" and r["revision"]==1 and r["choice"]=="new")]
+    return rows
+
+
 def current(c,scopes):
     """Resolve overlapping signed clauses without modifying any choice or its history."""
     chosen=[]
-    for row in c.execute("""SELECT p.* FROM policies p LEFT JOIN choices h
-                          ON p.key=h.policy AND p.revision=h.revision WHERE p.choice IS NOT NULL
-                          ORDER BY p.decided,h.rowid,p.key"""):
+    for row in confirmed(c):
         if row["scope"] not in scopes:
             continue
         field={"old":"baseline","new":"proposal","custom":"custom"}[row["choice"]]
@@ -189,19 +207,38 @@ def current(c,scopes):
     return chosen
 
 
+def imported(c,key,default):
+    row=c.execute("SELECT v FROM settings WHERE k=?",(key,)).fetchone()
+    return json.loads(row[0]) if row else default
+
+
+def observations(c):
+    """Keep the order and policy dependencies of lessons, without exporting job IDs."""
+    local=[dict(scope=r["scope"],field=r["field"],lesson=r["lesson"],requires=json.loads(r["depends"]))
+           for r in c.execute("""SELECT l.*, (SELECT json_group_array(policy) FROM
+               (SELECT policy FROM examples WHERE job=l.job ORDER BY policy)) AS depends
+               FROM lessons l JOIN jobs j ON l.job=j.id ORDER BY j.decided DESC,j.id DESC""")]
+    enabled={r[0] for r in c.execute("SELECT key FROM policies WHERE choice='new'")}
+    seen=set()
+    anchors=0
+    for row in local+imported(c,"rulebook_lessons",[]):
+        token=(row["scope"],row["field"],row["lesson"])
+        if token in seen or not enabled.issuperset(row["requires"]):
+            continue
+        if row["scope"]=="neutral":
+            if anchors>=12:
+                continue
+            anchors+=1
+        seen.add(token)
+        yield row
+
+
 def effective(c,neutral,kinds):
     scopes={"neutral"} if neutral else (set(kinds)-{"neutral"})|{"expressions"}
     notes=[dict(kind=r["scope"],selected=r["selected"]) for r in current(c,scopes)]
-    counts={}
-    for row in c.execute("""SELECT l.* FROM lessons l JOIN jobs j ON l.job=j.id
-                           WHERE NOT EXISTS(SELECT 1 FROM examples e JOIN policies p ON p.key=e.policy
-                             WHERE e.job=l.job AND p.choice IS NOT 'new')
-                           ORDER BY j.decided DESC,j.id DESC"""):
-        scope=row["scope"]
-        item={"kind":scope,row["field"]:row["lesson"]}
-        if scope in scopes and (scope!="neutral" or counts.get(scope,0)<12) and item not in notes:
-            notes.append(item)
-            counts[scope]=counts.get(scope,0)+1
+    for row in observations(c):
+        if row["scope"] in scopes:
+            notes.append({"kind":row["scope"],row["field"]:row["lesson"]})
     return notes
 
 
@@ -234,3 +271,4 @@ def choose(c,key,choice,revision,custom=None):
         raise ValueError("策略已更新，请刷新后再选")
     c.execute("INSERT INTO choices(policy,revision,choice,custom) VALUES(?,?,?,?)",
               (key,revision+1,choice,custom))
+    rules_changed(c)

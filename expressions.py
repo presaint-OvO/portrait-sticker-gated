@@ -130,14 +130,21 @@ def limits(kind,rules):
     return None
 
 
-def profile(c,kind):
-    rules=selections(c,kind)
-    rows=history(c,kind)
+def watch_topics(c,kind,rows):
     seen={}
     for r in rows:
         for topic in concerns(kind,r["reason"]):
             if topic in WATCH:
                 seen.setdefault(topic,[]).append(r["id"])
+    for topic in policy.imported(c,"rulebook_watch",{}).get(kind,[]):
+        seen.setdefault(topic,[])
+    return seen
+
+
+def profile(c,kind):
+    rules=selections(c,kind)
+    rows=history(c,kind)
+    seen=watch_topics(c,kind,rows)
     checks=[hint for key,(_,hint) in WATCH.items() if key in seen]
     active=policy.effective(c,False,[kind])
     plan=dict(kind=kind,inspect=DETAILS[kind],focus=checks,limits=limits(kind,rules),active=active)
@@ -149,7 +156,7 @@ def profile(c,kind):
                     plan["max_drops"]=int(matched[2])
         plan.setdefault("max_drops",3)
     stamp=hashlib.sha256(json.dumps(plan,sort_keys=True,ensure_ascii=False).encode()).hexdigest()[:12]
-    return dict(plan=plan,stamp=stamp,returns=len(rows),examples={k:v[:3] for k,v in seen.items()})
+    return dict(plan=plan,stamp=stamp,returns=len(rows),examples={k:v[:3] for k,v in seen.items() if v})
 
 
 SYMBOL_WORDS={
@@ -257,7 +264,7 @@ def prepare(c,r,base):
         if re.search(r"\b(?:stars?|sparkles?|glints?|twinkles?)\b",prompt,re.I) and "uninterrupted yellow fill" not in prompt:
             prompt+=" Each ✦ is flat with four concave sides and uninterrupted yellow fill. Dark ink only on its outer contour."
     if (re.search(r"glasses|spectacles|eyewear",dict(r).get("appearance") or "",re.I)
-            and "glasses" in {t for j in history(c,kind) for t in concerns(kind,j['reason'])}
+            and "glasses" in watch_topics(c,kind,history(c,kind))
             and "Keep the lens tint" not in prompt):
         prompt+=" Keep the lens tint and both lower rims intact if glasses are present."
     return align_counts(prompt,kind,limits(kind,rules),template_start=template_start)

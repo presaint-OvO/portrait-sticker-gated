@@ -40,7 +40,8 @@ class GateTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         home = Path(tmp.name)
-        self.s = Store(home / "data", home / "qa")
+        # Legacy bootstrapping and migration fixtures start before bundled decisions.
+        self.s = Store(home / "data", home / "qa", rules=None)
         self.add_person("p0001")
         self.s.scan()
 
@@ -268,7 +269,7 @@ class GateTest(unittest.TestCase):
         self.add_person("p0002")
         with s.connect() as c:
             c.execute("INSERT INTO settings VALUES('heartbeat',unixepoch())")
-        restored=Store(s.home,s.qa)
+        restored=Store(s.home,s.qa,rules=None)
         restored.recover()
         restored.scan()
         self.assertEqual(desk.summary(restored)["total"],1)
@@ -842,7 +843,7 @@ class GateTest(unittest.TestCase):
                 self.assertRaises(ValueError,policy.choose,c,"irritation","custom",1,bad)
             policy.choose(c,"irritation","custom",1," "+rule+" ")
             self.assertRaises(ValueError,policy.choose,c,"irritation","new",1)
-        s=Store(s.home,s.qa)
+        s=Store(s.home,s.qa,rules=None)
         s.recover()
         self.assertIn(dict(kind="upset",selected=rule),s.feedback(False,["upset"]))
         self.assertNotIn("波峰数",str(s.feedback(False,["crying"])))
@@ -872,7 +873,7 @@ class GateTest(unittest.TestCase):
                 INSERT INTO choices(policy,revision,choice) VALUES('demo',1,'new');
                 INSERT INTO examples VALUES(1,'demo');
             """)
-        s=Store(s.home,s.qa)
+        s=Store(s.home,s.qa,rules=None)
         with s.connect() as c:
             self.assertEqual(policy.list_all(c)[0]["total"],1)
             self.assertEqual(policy.effective(c,True,[])[0]["selected"],"新")
@@ -891,7 +892,7 @@ class GateTest(unittest.TestCase):
         s.control("pause")
         self.assertFalse(s.claim(True))
         s.control("resume")
-        s=Store(s.home,s.qa)
+        s=Store(s.home,s.qa,rules=None)
         s.recover()
         snap=desk.summary(s)
         self.assertTrue(snap["anchorsFrozen"])

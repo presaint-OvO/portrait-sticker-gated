@@ -11,7 +11,8 @@ import time
 import policy
 import expressions
 import focus
-from upgrades import migrate_upset, refine_upset
+import rulebook
+from upgrades import legacy_upset, migrate_upset, refine_upset
 
 LIMIT = 5
 
@@ -129,14 +130,21 @@ def repair_prompt(kind, fix, thinking_action=False):
 
 
 class Store:
-    def __init__(self, home=ROOT / ".local", qa=ROOT.parent / "portrait-sticker-qa"):
+    def __init__(self, home=ROOT / ".local", qa=ROOT.parent / "portrait-sticker-qa", *, rules=rulebook.RULES):
         self.home, self.qa = home.resolve(), qa.resolve()
+        self.rules = Path(rules).resolve() if rules is not None else None
+        # Sandboxes may read the bundled rules but must never rewrite the main checkout.
+        self.publish_rules = self.rules is not None and (
+            self.home == (ROOT / ".local").resolve() or self.rules != rulebook.RULES.resolve())
         self.home.mkdir(exist_ok=True, parents=True)
         self.db = self.home / "desk.sqlite3"
         with self.connect(False) as c:
             c.executescript(SCHEMA + policy.SCHEMA + focus.SCHEMA)
         with self.connect() as c:
             policy.upgrade(c)
+            # An old worker must archive the retired target before importing its replacement.
+            if self.rules and not legacy_upset(c):
+                rulebook.install(c, rulebook.read(self.rules))
 
     @contextmanager
     def connect(self, write=True):
@@ -148,6 +156,8 @@ class Store:
                 c.execute("BEGIN IMMEDIATE")
             yield c
             c.commit()
+            if write and self.publish_rules and c.total_changes:
+                rulebook.publish_if_dirty(c, self.rules)
         finally:
             c.close()
 
@@ -222,7 +232,8 @@ class Store:
             if focus.mode(c):
                 focus.recover(c)
                 return
-            migrate_upset(c, EMOTIONS["upset"]["prompt"])
+            if migrate_upset(c, EMOTIONS["upset"]["prompt"]) and self.rules:
+                rulebook.install(c, rulebook.read(self.rules))
             refine_upset(c, EMOTIONS["upset"]["prompt"])
             c.execute("UPDATE jobs SET state='queued' WHERE state='rendering'")
             c.execute("UPDATE jobs SET state='review' WHERE state='reviewing'")
@@ -285,6 +296,7 @@ class Store:
             if self.anchors_frozen(c):
                 self.hold_anchors(c)
             return
+        policy.rules_changed(c)
         row=c.execute("SELECT reason FROM jobs WHERE id=?",(r["id"],)).fetchone()
         for key in expressions.concerns(r["kind"],row["reason"]):
             if key in expressions.SIGNED:
@@ -335,6 +347,8 @@ class Store:
                       WHERE head=?""", (action,jid,direction if action=="redirect" else "",pack(previous),head))
             if action=="accept":
                 focus.before_accept(c,r)
+                if r["decision"]=="reject" and r["kind"]!="neutral":
+                    policy.rules_changed(c)
                 if head!=jid:
                     c.execute("""UPDATE jobs SET state=CASE WHEN json_extract(verdict,'$.verdict')='fail'
                                OR decision='reject' THEN 'rejected' ELSE 'archived' END WHERE id=?""",(head,))

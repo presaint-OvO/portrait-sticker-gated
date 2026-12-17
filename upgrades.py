@@ -9,11 +9,11 @@ def refine_upset(c,prompt):
     """Apply the signed visual correction to unstarted pilot jobs only."""
     if not c.execute("INSERT OR IGNORE INTO settings VALUES('upset_detail_v1','1')").rowcount:
         return
-    c.execute("""INSERT INTO policies(key,scope,title,baseline,proposal,why)
+    if c.execute("""INSERT OR IGNORE INTO policies(key,scope,title,baseline,proposal,why)
                  VALUES('irritation','upset','烦躁的眼型、嘴宽与符号',
                  '皱眉、半开眼和波浪嘴。头周围有扭曲的波浪形符号贴纸，眼角干爽。',?,
-                 '首批图容易出现一圈符号、下半眼露白或嘴线太长。收紧这三处的判定。')""",(IRRITATION,))
-    policy.choose(c,"irritation","new",0)
+                 '首批图容易出现一圈符号、下半眼露白或嘴线太长。收紧这三处的判定。')""",(IRRITATION,)).rowcount:
+        policy.choose(c,"irritation","new",0)
     # Never relabel an image or modify the prompt of an existing render.
     c.execute("""UPDATE jobs SET prompt=? WHERE kind='upset' AND state='queued' AND digest IS NULL
                   AND errors=0 AND prompt LIKE 'Edit this same chibi sticker to show clear irritation and exasperation%'""",
@@ -22,11 +22,19 @@ def refine_upset(c,prompt):
                  WHERE kind='upset' AND decision='reject' AND reason LIKE '%下半眼%' AND reason LIKE '%波浪线%'""")
 
 
+LEGACY = """SELECT 1 FROM jobs WHERE kind='upset' AND rev=1
+            AND prompt LIKE 'Edit this same chibi sticker to express upset.%'"""
+
+
+def legacy_upset(c):
+    return (not c.execute("SELECT 1 FROM settings WHERE k='upset_irritated_v1'").fetchone()
+            and c.execute(LEGACY).fetchone())
+
+
 def migrate_upset(c, prompt):
     if not c.execute("INSERT OR IGNORE INTO settings VALUES('upset_irritated_v1','1')").rowcount:
         return
-    if not c.execute("""SELECT 1 FROM jobs WHERE kind='upset' AND rev=1
-                        AND prompt LIKE 'Edit this same chibi sticker to express upset.%'""").fetchone():
+    if not c.execute(LEGACY).fetchone():
         return
 
     # The old image files stay in attempts/<pid>/upset. The new branch has a
@@ -63,3 +71,4 @@ def migrate_upset(c, prompt):
         raise RuntimeError("Invalid parent or policy reference after upset migration")
     c.execute("DROP TABLE outgoing")
     c.execute("DROP TABLE retired_rules")
+    return True
