@@ -2,7 +2,7 @@
 import policy
 
 
-IRRITATION = "烦躁时皱眉。圆眼只压平上缘，下缘保留圆弧，虹膜自然延伸至下缘，不能把下半眼画成大片眼白。嘴是短小的波浪线。头旁仅一条连续扭曲的波浪线贴纸，白边完整。没有泪滴或泪痕。"
+IRRITATION = "烦躁时皱眉。圆眼只压平上缘，下缘保留圆弧，虹膜自然延伸至下缘，不能把下半眼画成大片眼白。嘴是短小的波浪线。烦躁符号在头旁，白边完整。没有泪滴或泪痕。"
 
 
 def refine_upset(c,prompt):
@@ -12,7 +12,7 @@ def refine_upset(c,prompt):
     if c.execute("""INSERT OR IGNORE INTO policies(key,scope,title,baseline,proposal,why)
                  VALUES('irritation','upset','烦躁的眼型、嘴宽与符号',
                  '皱眉、半开眼和波浪嘴。头周围有扭曲的波浪形符号贴纸，眼角干爽。',?,
-                 '首批图容易出现一圈符号、下半眼露白或嘴线太长。收紧这三处的判定。')""",(IRRITATION,)).rowcount:
+                 '检查眼型、嘴形及头旁符号的白边和位置。')""",(IRRITATION,)).rowcount:
         policy.choose(c,"irritation","new",0)
     # Never relabel an image or modify the prompt of an existing render.
     c.execute("""UPDATE jobs SET prompt=? WHERE kind='upset' AND state='queued' AND digest IS NULL

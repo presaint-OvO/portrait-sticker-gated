@@ -63,6 +63,17 @@ class PortableRules(unittest.TestCase):
                                   policy.effective(c,False,["thinking"]))
         self.assertEqual(rulebook.read(self.rules),self.original)
 
+    def test_retired_counts_stay_out_of_upgraded_desk_and_feedback(self):
+        legacy=Store(self.root/"desk",self.root/"qa",rules=None)
+        legacy.recover()
+        with legacy.connect() as c:
+            c.execute("UPDATE policies SET proposal='散滴最多三滴' WHERE key='crying-streams'")
+        with self.desk("desk").connect(False) as c:
+            self.assertEqual(rulebook.snapshot(c),self.original)
+            self.assertNotIn("散滴最多三滴",str(policy.list_all(c)))
+            self.assertNotIn("散滴最多三滴",str(policy.topics(c,"crying")))
+            self.assertTrue(c.execute("SELECT 1 FROM choices WHERE policy='crying-streams'").fetchone())
+
     def test_commit_rollback_pull_and_local_override(self):
         a = self.desk()
         self.desk("b")

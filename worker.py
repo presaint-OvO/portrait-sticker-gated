@@ -177,6 +177,56 @@ def loop(store, render_mode, stop, expressions_only=False, rechecks_only=False):
             stop.wait(10 if render_mode else 30)
 
 
+def pick_one(store):
+    """Select outside the write lock. Never change an existing decision or release a parent."""
+    with store.connect(False) as c:
+        table = "auto_jobs" if focus.mode(c) else "jobs"
+        head = c.execute(f"""SELECT j.*,s.photo_digest,p.failures FROM panels p
+            JOIN {table} j ON j.id=p.head JOIN people s ON s.pid=j.pid
+            WHERE j.state='panel' AND p.action IS NULL AND p.cause='fails' AND p.due<=unixepoch()
+            AND NOT EXISTS(SELECT 1 FROM panel_picks WHERE head=j.id)
+            ORDER BY p.opened,p.head LIMIT 1""").fetchone()
+        if not head:
+            return False
+        rows = list(c.execute(f"""SELECT j.* FROM {table} j JOIN agent_fails f ON f.job=j.id
+            WHERE j.pid=? AND j.kind=? AND j.parent IS ? AND j.rev<=?
+            ORDER BY j.rev""",(head["pid"],head["kind"],head["parent"],head["rev"])))
+        criteria = (policy.effective(c,True,[]) if head["kind"]=="neutral"
+                    else expressions.profile(c,head["kind"])["plan"])
+    try:
+        refs = [store.photo(head["pid"])]
+        if sha(refs[0])!=head["photo_digest"] or any(sha(store.image(r))!=r["digest"] for r in rows):
+            raise ValueError("择优前图片已变化")
+        if head["parent"]:
+            refs.append(store.parent(head))
+        candidates = {r["rev"]:store.image(r) for r in rows}
+        pick = judge.pick_best(head["kind"],refs,candidates,criteria,store.home/"scratch",
+                               store.folder(head)/"unpassed")
+        best = next(r for r in rows if r["rev"]==pick["rev"])
+        with store.connect() as c:
+            c.execute("""INSERT INTO panel_picks SELECT head,?,? FROM panels
+                      WHERE head=? AND action IS NULL""",(best["id"],pick["evidence"],head["id"]))
+            c.execute("UPDATE panels SET failures=0,error='',due=0 WHERE head=? AND action IS NULL",
+                      (head["id"],))
+    except Exception as exc:
+        logging.exception("Comparing rejected versions %s",head["id"])
+        with store.connect() as c:
+            c.execute("""UPDATE panels SET failures=failures+1,error=?,due=unixepoch()+?
+                      WHERE head=? AND action IS NULL""",
+                      (type(exc).__name__,min(3600,60*2**min(head["failures"],6)),head["id"]))
+    return True
+
+
+def pick_loop(store,stop):
+    while not stop.is_set():
+        try:
+            if pick_one(store):
+                continue
+        except Exception:
+            logging.exception("Review selection")
+        stop.wait(5)
+
+
 def learn_one(store):
     with store.connect(False) as c:
         if focus.mode(c):
@@ -297,6 +347,7 @@ def start(store):
                      (loop, (store, False, stop)), (loop, (store, False, stop, True)),
                      (loop, (store, False, stop, False, True)),
                      (learning_loop,(store,stop)), (scan_loop, (store, stop)), (cache_loop, (store, stop))]
+    tasks.append((pick_loop,(store,stop)))
     for fn,args in tasks:
         thread = threading.Thread(target=fn, args=args, daemon=True)
         thread.start()

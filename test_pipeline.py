@@ -105,7 +105,7 @@ class GateTest(unittest.TestCase):
     def test_followup_only_replaces_unsigned_and_exports_chosen(self):
         s=self.s
         self.scoped_fixture()
-        for n in range(5):
+        for n in range(6):
             row=self.generate()
             s.reviewed(row,review(row,False),"v","rules")
             if n==0:
@@ -146,7 +146,7 @@ class GateTest(unittest.TestCase):
     def test_followup_resets_failure_budget_without_losing_previous_panel(self):
         s=self.s
         self.scoped_fixture()
-        for n in range(5):
+        for n in range(6):
             j=self.generate()
             s.reviewed(j,review(j,False),"v","rules")
         for r in s.claim(False,20):
@@ -158,10 +158,10 @@ class GateTest(unittest.TestCase):
         self.assertEqual(s.get(j["id"])["state"],"archived")
         with s.connect(False) as c:
             self.assertEqual(s.failures(c,j),0)
-        for n in range(5):
+        for n in range(6):
             r=self.generate()
             s.reviewed(r,review(r,False),"v","rules")
-            self.assertEqual(s.get(r["id"])["state"],"panel" if n==4 else "rejected")
+            self.assertEqual(s.get(r["id"])["state"],"panel" if n==5 else "rejected")
         self.assertEqual(len(desk.summary(s)["panels"]),1)
         s.resolve(r["id"],j["id"],j["digest"],"accept")
         self.assertEqual(desk.summary(s)["batch"]["signed"],1)
@@ -170,24 +170,23 @@ class GateTest(unittest.TestCase):
         self.s.recover()
         with self.s.connect() as c:
             followup.install(c)
-            self.assertEqual(expressions.profile(c,"angry")["plan"]["limits"],[1,1])
-            self.assertEqual(expressions.profile(c,"emotionally_touched")["plan"]["limits"],[1,4])
-            self.assertEqual(expressions.profile(c,"happy")["plan"]["limits"],[1,4])
-            self.assertEqual(expressions.profile(c,"excited")["plan"]["limits"],[2,4])
-            self.assertIn("稍大",pack(expressions.profile(c,"angry")["plan"]))
-            self.assertNotIn("不大于虹膜",pack(expressions.profile(c,"angry")["plan"]))
+            for kind in EMOTIONS:
+                plan=expressions.profile(c,kind)["plan"]
+                self.assertIsNone(plan["limits"])
+                self.assertNotIn("max_drops",plan)
+                self.assertIn("允许符号与人物部分重合",pack(plan))
             self.assertNotIn("四尖菱形",pack(expressions.profile(c,"tired")["plan"]))
             self.assertIn("黑色线条",pack(expressions.profile(c,"excited")["plan"]))
             fear=pack(expressions.profile(c,"frightened")["plan"])
             self.assertIn("实心短放射",fear)
-            self.assertIn("独立小蓝泪",fear)
+            self.assertIn("眼泪可有可无",fear)
             self.assertNotIn("不得流到脸颊",fear)
             self.assertNotIn("if glasses are present",expressions.prepare(c,dict(
                 kind="excited",prompt="Excited, smiling.",appearance="Short dark hair."),EMOTIONS["excited"]["prompt"]))
             r=dict(kind="proud",prompt="Give two diamond sparkles smaller than one iris.")
             text=expressions.prepare(c,r,EMOTIONS["proud"]["prompt"])
             self.assertIn("uninterrupted yellow fill",text)
-            self.assertNotIn("one iris",text)
+            self.assertNotIn("four percent",text)
             self.assertNotIn("diamond",text)
             policy.choose(c,"anger-upper-right","custom",1,"只检查怒气是否清楚")
             followup.install(c)
@@ -225,7 +224,7 @@ class GateTest(unittest.TestCase):
         other=self.scoped_fixture()
         with s.connect() as c:
             self.assertFalse(focus.finish(c))
-        for n in range(5):
+        for n in range(6):
             row=self.generate()
             self.assertEqual(row["kind"],"upset")
             s.reviewed(row,review(row,False),"v","rules")
@@ -333,7 +332,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(s.claim(True)[0]["rev"],2)
 
     def test_pause_allows_panel_reconsideration(self):
-        chosen,_,head=self.five_versions()
+        chosen,_,head=self.six_versions()
         s=self.s
         s.control("pause")
         s.resolve(head["id"],chosen["id"],chosen["digest"],"accept")
@@ -341,12 +340,12 @@ class GateTest(unittest.TestCase):
             self.assertTrue(worker.learn_one(s))
         self.assertIn("小幅色差",s.feedback(True,["neutral"])[0]["relaxed"])
         self.assertFalse(s.claim(True))
-        self.assertEqual(len(desk.export(s)["jobs"]),5)
+        self.assertEqual(len(desk.export(s)["jobs"]),6)
         s.control("resume")
         self.assertEqual(desk.summary(s)["counts"]["e_queued"],15)
 
     def test_pause_round_feedback_calibrates_once_before_any_new_revision(self):
-        _,_,h=self.five_versions()
+        _,_,h=self.six_versions()
         s=self.s
         s.control("pause")
         s.resolve(h["id"],h["id"],h["digest"],"redirect","发型覆盖范围需要检查")
@@ -354,7 +353,7 @@ class GateTest(unittest.TestCase):
             worker.assess(s,s.claim(False))
         self.assertFalse(s.claim(False))
         self.assertFalse(s.claim(True))
-        self.assertEqual(len(desk.trail(s,h["id"])["versions"]),5)
+        self.assertEqual(len(desk.trail(s,h["id"])["versions"]),6)
         self.assertEqual(desk.summary(s)["learning"][0]["lesson"],"核对覆盖范围")
         self.assertEqual(monitor.live(s,monitor.QueueMonitor())["learning"],0)
         s.control("resume")
@@ -362,10 +361,10 @@ class GateTest(unittest.TestCase):
         self.assertEqual(r["id"],h["id"])
         s.reviewed(r,dict(review(r,False),issues=["human"],lesson="修复提示"),"r","a")
         self.assertEqual(desk.summary(s)["learning"][0]["lesson"],"核对覆盖范围")
-        self.assertEqual(s.claim(True)[0]["rev"],6)
+        self.assertEqual(s.claim(True)[0]["rev"],7)
 
     def test_paused_panel_direction_can_resume_during_learning(self):
-        _,_,h=self.five_versions()
+        _,_,h=self.six_versions()
         s=self.s
         s.control("pause")
         s.resolve(h["id"],h["id"],h["digest"],"redirect","保留刘海")
@@ -512,9 +511,9 @@ class GateTest(unittest.TestCase):
             self.assertRaises(ValueError, judge.validate, [data], {"reviews":payload})
         self.assertRaises(ValueError, judge.validate, [dict(data,human="错")], {"reviews":[v]})
 
-    def five_versions(self):
+    def six_versions(self):
         attempts=[]
-        for i in range(5):
+        for i in range(6):
             r = self.generate()
             self.s.reviewed(r, review(r,False,f"Retain the exact short black fringe, variation {i}"), "v1","a")
             attempts.append(r)
@@ -524,7 +523,7 @@ class GateTest(unittest.TestCase):
         return attempts[0],attempts[1],attempts[-1]
 
     def test_panel_atomic_select_old_anchor_and_learn(self):
-        chosen,_,h=self.five_versions()
+        chosen,_,h=self.six_versions()
         s=self.s
         self.assertEqual(desk.summary(s)["panels"][0]["cause"],"fails")
         self.assertRaises(Conflict,s.decide,h["id"],h["digest"],"accept")
@@ -547,7 +546,7 @@ class GateTest(unittest.TestCase):
         self.assertIn("不影响",desk.summary(s)["learning"][0]["analysis"])
 
     def test_redirect_updates_only_current_chain_and_preserves_cumulative_limit(self):
-        first,_,h=self.five_versions()
+        first,_,h=self.six_versions()
         s=self.s
         self.assertRaises(ValueError,s.resolve,h["id"],h["id"],h["digest"],"redirect","  ")
         self.assertRaises(Conflict,s.resolve,h["id"],first["id"],first["digest"],"redirect","侧重点")
@@ -560,13 +559,13 @@ class GateTest(unittest.TestCase):
         s.reviewed(r,v,"rr","repair")
         self.assertIn("核对额前",str(s.feedback(True,["neutral"])))
         self.assertEqual(desk.summary(s)["learning"][0]["lesson"],v["lesson"])
-        for i in range(6,7):
+        for i in range(7,8):
             r=self.generate()
             self.assertEqual(r["rev"],i)
-            if i==6:self.assertIn("flat swept fringe",r["prompt"])
+            if i==7:self.assertIn("flat swept fringe",r["prompt"])
             s.reviewed(r,review(r,False,f"Keep hair visible, variation {i}"),"v","a")
         self.assertFalse(s.claim(True))
-        self.assertEqual(desk.summary(s)["panels"][0]["rev"],6)
+        self.assertEqual(desk.summary(s)["panels"][0]["rev"],7)
 
     def test_uncertain_expression_other_chain_and_tamper(self):
         a=self.accept_anchor()
@@ -630,9 +629,9 @@ class GateTest(unittest.TestCase):
         self.assertTrue(desk.comparison(s,desk.traceable(s,first["id"])))
         self.assertRaises(Conflict, s.decide,first["id"],first["digest"],"accept")
 
-    def test_pass_after_four_rejections_and_old_pass_recheck(self):
+    def test_pass_after_five_rejections_and_old_pass_recheck(self):
         s=self.s
-        for i in range(4):
+        for i in range(5):
             r=self.generate()
             s.reviewed(r,review(r,False),"v","a")
             self.assertFalse(desk.summary(s)["panels"])
@@ -647,7 +646,7 @@ class GateTest(unittest.TestCase):
         self.assertFalse(desk.summary(s)["panels"])
         r=s.claim(False,rechecks_only=True)[0]
         s.reviewed(r,review(r,False),"v2","b")
-        self.assertEqual(desk.summary(s)["panels"][0]["failures"],5)
+        self.assertEqual(desk.summary(s)["panels"][0]["failures"],6)
         self.assertEqual(desk.trail(s,h["id"])["versions"][-1]["checks"][0]["previous"]["verdict"],"pass")
         s.resolve(h["id"],h["id"],h["digest"],"redirect","保留短发")
         r=s.claim(False)[0]
@@ -655,9 +654,9 @@ class GateTest(unittest.TestCase):
         r=self.generate()
         s.reviewed(r,review(r),"v","a")
         s.recover()
-        self.assertEqual(desk.summary(s)["pending"][0]["rev"],6)
+        self.assertEqual(desk.summary(s)["pending"][0]["rev"],7)
         self.assertFalse(desk.summary(s)["panels"])
-        self.assertEqual(desk.trail(s,h["id"])["failures"],5)
+        self.assertEqual(desk.trail(s,h["id"])["failures"],6)
 
     def test_human_return_is_never_agent_failure(self):
         s=self.s
@@ -704,7 +703,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(len(s.feedback(False,["angry"])),1)
         self.assertEqual(len(s.feedback(False,["frightened"])),2)
         chosen=str(s.feedback(False,["thinking"]))
-        for check in ("右手托下巴","食指指嘴","3–4","小气泡","共边"):
+        for check in ("右手托下巴","食指指嘴","黑点","气泡","共边"):
             self.assertIn(check,chosen)
         self.assertNotIn("瞳孔",chosen)
         repair=repair_prompt("thinking","REPLACE: Furrow brows and look up diagonally.",True)
@@ -737,7 +736,7 @@ class GateTest(unittest.TestCase):
 
     def test_major_selected_anchor_is_not_learned_before_confirmation(self):
         s=self.s
-        chosen,_,h=self.five_versions()
+        chosen,_,h=self.six_versions()
         s.resolve(h["id"],chosen["id"],chosen["digest"],"accept")
         proposal=dict(level="major",topic="hat",title="帽子",baseline="保留帽子",why="影响身份")
         answer=dict(analysis="摘帽",lesson="允许摘帽",delta=proposal)
@@ -779,7 +778,7 @@ class GateTest(unittest.TestCase):
             for phrase in ("knitted brows","flat-topped round eyes","tiny wavy mouth","one isolated squiggle"):
                 self.assertIn(phrase,prompt)
         spec=judge.instructions(False,s.feedback(False,["upset"]))
-        for phrase in ("烦躁","仅一条","虹膜","下半眼","短小","没有泪滴"):
+        for phrase in ("烦躁","头旁","虹膜","下半眼","短小","没有泪滴"):
             self.assertIn(phrase,spec)
         self.assertNotIn("委屈",spec)
         self.assertIn("streaming blue tear drops",EMOTIONS["crying"]["prompt"].lower())
@@ -950,12 +949,12 @@ class GateTest(unittest.TestCase):
         self.assertEqual(s.get(b["id"])["state"],"review")
         self.assertEqual(desk.trail(s,b["id"])["failures"],0)
 
-    def test_numeric_evidence_and_missing_observations_block_approval(self):
+    def test_counts_are_observations_and_missing_checks_still_block(self):
         self.s.recover()
         with self.s.connect(False) as c:
-            for kind,count,drops,expected in (("confused",1,0,"pass"),("tired",4,0,"unsure"),
+            for kind,count,drops,expected in (("confused",1,0,"pass"),("tired",40,0,"pass"),
                    ("happy",3,0,"pass"),("crying",2,0,"pass"),("crying",2,3,"pass"),
-                   ("crying",2,6,"unsure"),("crying",1,0,"unsure"),("upset",2,0,"unsure")):
+                   ("crying",2,6,"pass"),("crying",1,0,"pass"),("upset",2,0,"pass")):
                 r=dict(kind=kind,key="one",plan=expressions.profile(c,kind)["plan"])
                 checks={k:dict(ok=True,evidence="画面中已核对") for k in judge.VISUAL_KEYS}
                 checks.update(count=count,drops=drops)
@@ -985,65 +984,41 @@ class GateTest(unittest.TestCase):
             s.prepare_render(c,other)
             self.assertEqual(other["prompt"],EMOTIONS["tired"]["prompt"])
 
-    def test_old_repairs_follow_counts_without_breaking_removals(self):
-        samples=[
-            ("proud","Keep all four yellow sparkles fully bordered.","Keep both yellow sparkles fully bordered."),
-            ("excited","Give each of the four floating yellow sparkles its own border.","Give each of the two floating yellow sparkles its own border."),
-            ("happy","Keep the eyes, four white-bordered sparkles and necklace.","Keep the eyes, two white-bordered sparkles and necklace."),
-            ("confused","Give all four question marks a solid white sticker outline.","Give both question marks a solid white sticker outline."),
-        ]
-        for kind,original,expected in samples:
-            self.assertEqual(expressions.align_counts(original,kind,[1,3]),expected)
-        for text in ["Remove four peripheral sparkles, leaving two four-point stars.",
-                     "Erase all four yellow stars. Add three small yellow four-point sparkles.",
-                     "Keep a white backing around all four tips and pointed valleys.",
-                     "Keep two yellow four-point sparkles."]:
-            self.assertEqual(expressions.align_counts(text,"happy",[1,3]),text)
-
-    def test_local_count_wins_over_a_different_in_range_template_count(self):
-        self.s.recover()
-        with self.s.connect(False) as c:
-            for kind,fix,expected,unwanted in [
-                    ("tired","Place exactly two black uppercase Z letters beside the head.","Two simple black","Three simple black"),
-                    ("confused","Retain three complete question marks.","Three distinct black","Two distinct black")]:
-                base=EMOTIONS[kind]["prompt"]
-                text=expressions.prepare(c,dict(kind=kind,prompt=repair_prompt(kind,fix)),base)
-                self.assertIn(fix,text)
-                self.assertIn(expected,text)
-                self.assertNotIn(unwanted,text)
-
-    def test_new_crying_range_keeps_history_without_repeating_the_old_constraint(self):
-        self.s.recover()
-        with self.s.connect() as c:
-            old="每眼一条主泪柱，允许1-3滴泪滴在泪柱下方，不得出现明显杂乱"
-            policy.choose(c,"crying-streams","custom",1,old)
-            c.execute("""INSERT INTO policies(key,scope,title,baseline,proposal,why)
-                         VALUES('no-drops','crying','哭泣允许无散滴',?,'每眼一条主泪柱，允许泪柱下方有0至3滴散滴。','避免误拦')""",(old,))
-            policy.choose(c,"no-drops","new",0)
-            plan=expressions.profile(c,"crying")["plan"]
-            self.assertEqual((plan["limits"],plan["max_drops"]),([2,2],3))
-            self.assertNotIn(old,str(plan["active"]))
-            self.assertIn("0至3滴",str(plan["active"]))
-            self.assertEqual(c.execute("SELECT custom FROM choices WHERE policy='crying-streams' AND revision=2").fetchone()[0],old)
-            policy.choose(c,"crying-streams","custom",2,"每眼一条主泪柱，允许0-2滴泪滴在泪柱下方")
-            self.assertEqual(expressions.profile(c,"crying")["plan"]["max_drops"],2)
-
-    def test_custom_selection_overrides_numeric_defaults(self):
+    def test_sixth_rejection_compares_all_versions_and_keeps_failure(self):
+        first,_,head=self.six_versions()
         s=self.s
-        s.recover()
-        with s.connect() as c:
-            policy.choose(c,"confused-quantity","custom",1,"允许1-2个问号")
-            self.assertEqual(expressions.profile(c,"confused")["plan"]["limits"],[1,2])
-            policy.choose(c,"confused-quantity","custom",2,"不限制问号数量")
-            self.assertIsNone(expressions.profile(c,"confused")["plan"]["limits"])
-            self.assertEqual(expressions.profile(c,"happy")["plan"]["limits"],[1,3])
-            policy.choose(c,"crying-streams","custom",1,"每眼一条主泪柱，允许0-3滴泪滴在泪柱下方，不得出现明显杂乱")
-            plan=expressions.profile(c,"crying")["plan"]
-            self.assertEqual((plan["limits"],plan["max_drops"]),([2,2],3))
-            base=EMOTIONS["crying"]["prompt"]
-            actual=expressions.prepare(c,dict(kind="crying",prompt=base),base)
-            self.assertIn("each lower eyelid",actual)
-            self.assertNotIn("splash droplets",actual)
+        with patch.object(judge,"invoke",return_value={"rev":1,"evidence":"头发最接近，服装仍有偏差"}) as call:
+            self.assertTrue(worker.pick_one(s))
+            self.assertFalse(worker.pick_one(s))
+            images=call.call_args.args[0][0]["images"]
+            self.assertEqual(images[0],s.photo(head["pid"]))
+            self.assertEqual(images[1:], [s.image(dict(head,rev=i)) for i in range(1,7)])
+        self.assertEqual(desk.summary(s)["panels"][0]["best"],first["id"])
+        self.assertEqual(s.get(first["id"])["state"],"rejected")
+        self.assertEqual(s.get(head["id"])["state"],"panel")
+        self.assertFalse(s.claim(True))
+        self.assertEqual((s.folder(head)/"unpassed"/"neutral-未通过.png").read_bytes(),s.image(first).read_bytes())
+        self.assertEqual(json.loads((s.folder(head)/"unpassed"/"selection.json").read_text("utf-8"))["status"],"未通过")
+
+    def test_sixth_rejection_of_expression_compares_under_same_anchor(self):
+        self.scoped_fixture()
+        for i in range(6):
+            row=self.generate()
+            self.s.reviewed(row,review(row,False),"v","rules")
+            if i<5:
+                self.assertFalse(worker.pick_one(self.s))
+        with self.assertLogs(level="ERROR"), patch.object(judge,"invoke",return_value={"rev":-1,"evidence":"错误编号"}):
+            self.assertTrue(worker.pick_one(self.s))
+        self.assertIsNone(desk.summary(self.s)["panels"][0]["best"])
+        with self.s.connect() as c:
+            c.execute("UPDATE panels SET due=0")
+        with patch.object(judge,"invoke",return_value={"rev":row["rev"]-2,"evidence":"眼神贴切，白边有缺口"}) as call:
+            self.assertTrue(worker.pick_one(self.s))
+            images=call.call_args.args[0][0]["images"]
+            self.assertEqual(len(images),8)
+            self.assertEqual(images[1],self.s.parent(row))
+            self.assertIn("白边",call.call_args.args[1])
+        self.assertEqual(self.s.get(desk.summary(self.s)["panels"][0]["best"])["rev"],row["rev"]-2)
 
     def test_fused_graph_preserves_raw_and_cutout(self):
         graph={"17":{"inputs":{"images":["16",0]}}}
@@ -1056,7 +1031,7 @@ class GateTest(unittest.TestCase):
 
     def test_resolution_http_access_and_version_history(self):
         s=self.s
-        first,_,head=self.five_versions()
+        first,_,head=self.six_versions()
         server=desk.serve(s,0)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -1080,9 +1055,9 @@ class GateTest(unittest.TestCase):
         self.assertTrue(json.loads(request("/api/policy",body))["ok"])
         self.assertEqual(json.loads(request("/api/summary"))["policies"][0]["custom"],body["custom"])
         self.assertEqual(s.feedback(True)[0]["selected"],body["custom"])
-        self.assertEqual(json.loads(request("/api/live"))["rejected"],5)
-        self.assertEqual(json.loads(request("/api/rejected?who=agent&pid=p0001"))["total"],5)
-        self.assertEqual(len(json.loads(request("/api/trail/1"))["versions"]),5)
+        self.assertEqual(json.loads(request("/api/live"))["rejected"],6)
+        self.assertEqual(json.loads(request("/api/rejected?who=agent&pid=p0001"))["total"],6)
+        self.assertEqual(len(json.loads(request("/api/trail/1"))["versions"]),6)
         self.assertEqual(request("/candidate/1"),s.image(first).read_bytes())
         self.assertEqual(request("/source/1"),s.photo(first["pid"]).read_bytes())
         self.assertRaises(urllib.error.HTTPError,request,"/detail/1")
@@ -1112,7 +1087,7 @@ class GateTest(unittest.TestCase):
         self.assertIn("抠图",m.stage(self.s,item))
 
     def test_concurrent_choices_only_release_one_set(self):
-        a,b,h=self.five_versions()
+        a,b,h=self.six_versions()
         outcomes=[]
         def sign(r):
             try:

@@ -26,18 +26,6 @@
       "custom": null
     },
     {
-      "key": "dots",
-      "scope": "thinking",
-      "title": "思考气泡里的点",
-      "baseline": "可辨认的思考气泡或点即可。",
-      "proposal": "有大云状思考框时，框内要有 3–4 个黑点。没有大框时，允许约 3 个小气泡。",
-      "why": "大云框不能留空。小气泡无需各自再加黑点。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797316259,
-      "custom": null
-    },
-    {
       "key": "pupils",
       "scope": "frightened",
       "title": "害怕时的瞳孔",
@@ -98,18 +86,6 @@
       "custom": null
     },
     {
-      "key": "787817d117948c1b",
-      "scope": "kissing",
-      "title": "飞吻爱心尺寸容差",
-      "baseline": "飞吻要求小心形，优先置于右脸颊外并留出间隙，未规定镜片宽度比例。",
-      "proposal": "飞吻时，单颗粉心宽度接近单片镜片，位于右脸外且留有间隙、白边完整、表情清晰时可接受。明显遮挡五官、粘连鼻嘴或白边破损仍需退回。",
-      "why": "明确允许宽度接近单片镜片且不遮挡表情的爱心，原先仅因该尺寸被拦截的图片可通过。",
-      "choice": "new",
-      "revision": 3,
-      "decided": 1797317826,
-      "custom": null
-    },
-    {
       "key": "5ed0526b6b66a38e",
       "scope": "excited",
       "title": "表情保持原瞳色",
@@ -119,30 +95,6 @@
       "choice": "new",
       "revision": 1,
       "decided": 1797318543,
-      "custom": null
-    },
-    {
-      "key": "irritation",
-      "scope": "upset",
-      "title": "烦躁的眼型、嘴宽与符号",
-      "baseline": "皱眉、半开眼和波浪嘴。头周围有扭曲的波浪形符号贴纸，眼角干爽。",
-      "proposal": "烦躁时皱眉。圆眼只压平上缘，下缘保留圆弧，虹膜自然延伸至下缘，不能把下半眼画成大片眼白。嘴是短小的波浪线。头旁仅一条连续扭曲的波浪线贴纸，白边完整。没有泪滴或泪痕。",
-      "why": "首批图容易出现一圈符号、下半眼露白或嘴线太长。收紧这三处的判定。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797319130,
-      "custom": null
-    },
-    {
-      "key": "bea62f9af09e8128",
-      "scope": "upset",
-      "title": "烦躁符号改为缠绕思绪团",
-      "baseline": "现行策略要求头旁仅一条连续扭曲的波浪线，白边完整，允许多次起伏。",
-      "proposal": "烦躁表情的头旁符号应为一条线交叉缠绕形成的思绪团，单纯纵向起伏的波浪线不符合要求。",
-      "why": "原本合格的单条纵向波浪线将被退回，新增线条交叉缠绕成团的要求，与已选符号策略存在差异。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797319789,
       "custom": null
     },
     {
@@ -156,78 +108,6 @@
       "revision": 1,
       "decided": 1797320311,
       "custom": null
-    },
-    {
-      "key": "8ba2a6664a1556d4",
-      "scope": "upset",
-      "title": "烦躁思绪团的疏密程度",
-      "baseline": "现行规范要求一条连续线交叉缠绕形成思绪团，白边完整，未限制缠绕密度。",
-      "proposal": "烦躁表情的思绪团应由一条线疏松交叉缠绕，避免绕圈过多、交叉密集，保留清晰的内部留白。",
-      "why": "单线缠绕且白边完整但交叉过密、内部留白不足的思绪团，原可通过，新增简约要求后需退回。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797320559,
-      "custom": null
-    },
-    {
-      "key": "af7238ffdaaa6289",
-      "scope": "proud",
-      "title": "得意表情的闪星数量限制",
-      "baseline": "情绪明确时允许符号数量少量增减，逐个检查完整白边，未明确规定闪星数量上限。",
-      "proposal": "得意表情使用闪星装饰时，检查星星数量，控制在两至三颗，避免四颗及以上造成装饰过多。",
-      "why": "原先可能通过的四颗或更多闪星的得意表情将因装饰过多被退回，即使每颗白边完整且未遮挡五官。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797320564,
-      "custom": null
-    },
-    {
-      "key": "596e09c992dd8734",
-      "scope": "excited",
-      "title": "兴奋星芒数量限制",
-      "baseline": "目标提示建议2至3枚星芒，现行规范允许在情绪清晰时少量增减，未设严格数量上限。",
-      "proposal": "兴奋表情使用黄色星芒时，检查外围星芒总数，保留2至3枚，避免符号过多造成画面拥挤。",
-      "why": "将2至3枚设为明确数量要求后，原本可能因情绪清晰、白边完整而通过的多星芒图将被退回。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797320755,
-      "custom": null
-    },
-    {
-      "key": "eebb425636c70f25",
-      "scope": "thinking",
-      "title": "思考连接小泡的白边例外",
-      "baseline": "逐个检查外围符号，均需完整贴纸白边，允许与主体共边。",
-      "proposal": "思考主云框白边完整时，允许连接小泡叠在头发上且无独立白边，前提是黑框白芯清晰可辨。主框白边残缺、小泡轮廓难辨或遮挡五官仍退回。",
-      "why": "主云框白边完整、连接小泡叠在深色头发上且清晰可辨的图，即使小泡缺少独立白边也可通过，放宽了现行逐个检查白边的要求。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797320767,
-      "custom": null
-    },
-    {
-      "key": "4191f1b7106a9d1c",
-      "scope": "angry",
-      "title": "生气符号数量限制",
-      "baseline": "目标要求一个红色爆星，允许少量增减，且每个外围符号均须有完整白边。",
-      "proposal": "生气表情的头旁红色爆星应控制在1至3个，即使白边和填色完整，数量过多也应退回。",
-      "why": "明确限定为1至3个，超过3个的生气贴纸即使情绪清晰、符号完整也须退回。",
-      "choice": "custom",
-      "revision": 1,
-      "decided": 1797321805,
-      "custom": "生气表情的头旁红色爆星应该1-2个就可以，大小可以自由变化，表现出生气的意思就行"
-    },
-    {
-      "key": "c1cd237f3fe67358",
-      "scope": "crying",
-      "title": "哭泣表情散滴数量控制",
-      "baseline": "哭泣要求悲伤嘴形和明显泪流，情绪清晰时允许符号少量增减，外围符号须有完整白边。",
-      "proposal": "哭泣表情已有两条明显泪柱时，允许少量散开的泪滴，若脸颊及肩旁散滴过多导致画面杂乱，应退回精简。",
-      "why": "双泪柱和哭相清晰、白边完整，但额外散滴过多造成视觉杂乱的图片，原可通过，现需退回精简。",
-      "choice": "custom",
-      "revision": 3,
-      "decided": 1797321846,
-      "custom": "每眼一条主泪柱，允许1-3滴泪滴在泪柱下方，不得出现明显杂乱"
     },
     {
       "key": "a1b3fded73eca9dd",
@@ -266,54 +146,6 @@
       "custom": null
     },
     {
-      "key": "confused-quantity",
-      "scope": "confused",
-      "title": "问号数量",
-      "baseline": "表意清楚时允许少量增减。",
-      "proposal": "问号数量目标 2–3 个，只有 1 个且表意清楚可通过，超过 3 个退回。",
-      "why": "按整张图统计外围符号，避免堆叠。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797322108,
-      "custom": null
-    },
-    {
-      "key": "tired-quantity",
-      "scope": "tired",
-      "title": "Z 字数量",
-      "baseline": "表意清楚时允许少量增减。",
-      "proposal": "Z 字数量目标 2–3 个，只有 1 个且表意清楚可通过，超过 3 个退回。",
-      "why": "按整张图统计外围符号，避免堆叠。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797322108,
-      "custom": null
-    },
-    {
-      "key": "happy-quantity",
-      "scope": "happy",
-      "title": "星星数量",
-      "baseline": "表意清楚时允许少量增减。",
-      "proposal": "星星数量目标 2–3 个，只有 1 个且表意清楚可通过，超过 3 个退回。",
-      "why": "按整张图统计外围符号，避免堆叠。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797322108,
-      "custom": null
-    },
-    {
-      "key": "1330b8dcb536ffa6",
-      "scope": "crying",
-      "title": "哭泣允许无散滴",
-      "baseline": "每眼一条主泪柱，允许泪柱下方有1至3滴泪滴，不得明显杂乱。",
-      "proposal": "哭泣时每眼一条主泪柱，允许泪柱下方有0至3滴散滴。检查散滴位置及整体疏密，超过上限或多处飞溅造成明显杂乱时退回。",
-      "why": "人工意见将散滴数量下限从1改为0，双眼主泪柱清晰且没有独立散滴的图也可通过，改变了现行数量边界。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797322205,
-      "custom": null
-    },
-    {
       "key": "9ec6398a90a6d313",
       "scope": "emotionally_touched",
       "title": "感动泪滴限于眼角",
@@ -323,18 +155,6 @@
       "choice": "new",
       "revision": 1,
       "decided": 1797322281,
-      "custom": null
-    },
-    {
-      "key": "90b1fcab86c5d3c5",
-      "scope": "thinking",
-      "title": "思考小气泡的尺寸上限",
-      "baseline": "无大云框时允许约三个圆形小气泡，未明确规定与虹膜的尺寸关系。",
-      "proposal": "思考表情没有大云框时，约三个圆形小气泡均应小于虹膜，避免过大的空白圆泡抢占画面。",
-      "why": "新增小气泡必须小于虹膜的条件，原先数量和形状合格但圆泡大于虹膜的图将改判失败。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797323251,
       "custom": null
     },
     {
@@ -362,18 +182,6 @@
       "custom": "酷奇仕可以允许瞳孔高光和瞳孔变化，但是不允许出现瞳孔颜色变化"
     },
     {
-      "key": "1450503a2aa79b93",
-      "scope": "emotionally_touched",
-      "title": "感动外围符号限一至三个",
-      "baseline": "感动表情允许符号数量少量增减，未设统一上限，本图目标为四颗爱心和五枚星芒。",
-      "proposal": "仅对感动表情，合计外围爱心与星芒，保留一至三个，超过三个退回。允许符号种类搭配和位置变化，仍须白边完整且不遮挡五官。",
-      "why": "新增数量上限后，外围符号超过三个的感动图即使符合原目标数量、白边完整且无遮挡，也会因数量过多退回。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797326548,
-      "custom": null
-    },
-    {
       "key": "3417fa71a10c80b7",
       "scope": "angry",
       "title": "生气怒视时保留瞳孔",
@@ -383,18 +191,6 @@
       "choice": "new",
       "revision": 1,
       "decided": 1797326556,
-      "custom": null
-    },
-    {
-      "key": "ec0f519644f38d98",
-      "scope": "confused",
-      "title": "困惑问号不得落在脸上",
-      "baseline": "现行规则允许符号轻微移位，要求问号清晰且不挡五官，未明确禁止落在脸颊。",
-      "proposal": "困惑表情逐个检查问号的弯钩和圆点，任何部分落在人物脸上均应退回，即使未遮挡五官。脸外位置允许轻微变化，完整白边可与主体共边。",
-      "why": "新增脸部禁放条件，原可通过的双颊问号即使完整清晰、未遮挡五官，也须退回。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797326560,
       "custom": null
     },
     {
@@ -410,18 +206,6 @@
       "custom": null
     },
     {
-      "key": "5284abb51d1ba34d",
-      "scope": "emotionally_touched",
-      "title": "感动下弯嘴、双滴泪与密集符号组合例外",
-      "baseline": "感动须有温柔笑意，泪滴沿脸颊下落或连续排列须退回，外围爱心与星芒合计限一至三个。",
-      "proposal": "仅限感动表情同时具备柔和含泪正视、短嘴轻微下弯、双颊各两枚分离小泪滴及六心五星的同等组合，可接受。明显大哭、泪水连成线、遮挡镜框或符号白边破损仍退回。",
-      "why": "该组合会使短嘴下弯、双颊各两滴泪且外围共十一枚符号的感动图由退回改为允许，与已选泪滴及符号数量策略冲突。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797326958,
-      "custom": null
-    },
-    {
       "key": "b425d2c0faaaad49",
       "scope": "loving",
       "title": "喜爱表情的胡须轮廓容差",
@@ -431,18 +215,6 @@
       "choice": "old",
       "revision": 3,
       "decided": 1797327080,
-      "custom": null
-    },
-    {
-      "key": "921c441afb500edf",
-      "scope": "thinking",
-      "title": "思考时侧转与收眉的组合容差",
-      "baseline": "要求保持正面头位，专注收眉，拒绝头肩歪斜及压眉怒视。",
-      "proposal": "思考时，双眼朝右上方三点云框、肩线水平，允许与本图程度相当的侧转微仰、收眉和短弧嘴下沉组合。明显头肩失衡、压眉瞪视或嘴角畸形回钩仍退回。",
-      "why": "原先因侧转倾斜、深收眉和嘴角下沉被拦截的图，在肩线水平、视线朝右上方三点云框且组合程度相当时可通过。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797327295,
       "custom": null
     },
     {
@@ -467,102 +239,6 @@
       "choice": "new",
       "revision": 1,
       "decided": 1797327562,
-      "custom": null
-    },
-    {
-      "key": "4be5621427a482a2",
-      "scope": "emotionally_touched",
-      "title": "感动含泪微笑与四心两星组合例外",
-      "baseline": "感动外围爱心与星芒合计限一至三个，已有六心五星例外要求下弯嘴及双颊各两枚泪滴。",
-      "proposal": "仅限感动表情，柔和含泪正视、闭嘴轻笑、脸颊干爽时，允许左右各两颗粉心和一枚黄星芒。符号白边破损、遮挡五官、明显泪痕或镜框遮挡异常仍退回。",
-      "why": "柔和含泪微笑、脸颊干爽且双侧各两心一星的图片，原会因六个符号超限退回，新增例外后可接受。",
-      "choice": "old",
-      "revision": 1,
-      "decided": 1797327575,
-      "custom": null
-    },
-    {
-      "key": "436f7efb20c634b4",
-      "scope": "crying",
-      "title": "哭泣允许对称侧方小散滴",
-      "baseline": "每眼一条主泪柱，允许泪柱下方有0至3滴散滴，检查位置及整体疏密。",
-      "proposal": "每眼一条连续主泪柱时，允许两侧中上段外侧各有一滴贴近泪柱的小散滴，须分布对称且清爽。散滴总数超过三滴、明显杂乱或遮挡五官仍退回。",
-      "why": "原先因散滴位于泪柱外侧中上段而退回的图，在左右各一滴、贴近泪柱且清爽对称时可通过，放宽了已选策略的位置限制。",
-      "choice": "old",
-      "revision": 1,
-      "decided": 1797327822,
-      "custom": null
-    },
-    {
-      "key": "symbol-space",
-      "scope": "expressions",
-      "title": "图案大小与间距",
-      "baseline": "按各表情原有大小与连接泡例外处理。",
-      "proposal": "外围每个图案最大跨度不大于单眼虹膜直径，不压人物（包括头发）或其他图案。思考主云框同样受限，小泡比框更小，无框也要小于虹膜。连接泡逐个有白边，不再允许压在头发上。单纯共白边可接受。",
-      "why": "避免图案过大、重叠，闭眼时参照锚点。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797387162,
-      "custom": null
-    },
-    {
-      "key": "anger-upper-right",
-      "scope": "angry",
-      "title": "怒气符号数量及位置",
-      "baseline": "1–2 个，大小可变。",
-      "proposal": "正好一个红黄怒气符号，在画面头像右上方空白处，不大于虹膜，不能遮挡人物。不要头后爆炸背景。保留可见瞳孔。",
-      "why": "固定数量、颜色和方位，核对人物轮廓。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797387162,
-      "custom": null
-    },
-    {
-      "key": "touched-four",
-      "scope": "emotionally_touched",
-      "title": "感动外围符号数量",
-      "baseline": "爱心与星芒合计 1–3 个，沿用旧特例。",
-      "proposal": "爱心和星芒合计 1–3 个常规，4 个也可但必须小巧、分开且白边完整，超过 4 个退回。泪光限眼角，保留原瞳色和温柔微笑。",
-      "why": "选回的四符号版本符合要求，不能仅因第四个小符号拦截。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797387162,
-      "custom": null
-    },
-    {
-      "key": "fear-drops",
-      "scope": "frightened",
-      "title": "害怕时眼角泪与两侧符号",
-      "baseline": "有惊恐感，允许冒汗和颤抖线。",
-      "proposal": "眉眼和嘴要能读出害怕。眼角合计 1–2 滴泪，不得流到脸颊。人物左右两侧均有细长水滴形符号，黑色轮廓、中心留白。眼角泪不算外围符号。",
-      "why": "区分脸上的小泪珠和脸外的空心图案，避免画成哭泣。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797387162,
-      "custom": null
-    },
-    {
-      "key": "knot-shape",
-      "scope": "upset",
-      "title": "烦躁符号的形状",
-      "baseline": "一条线疏松交叉缠绕。",
-      "proposal": "一个疏松、不对称的烦躁线团，应有自然交叉和留白，不要看成数字 8。",
-      "why": "避免两圈等大的数字形状。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797387162,
-      "custom": null
-    },
-    {
-      "key": "tear-base",
-      "scope": "crying",
-      "title": "散泪相对位置",
-      "baseline": "不超过三滴且在泪柱下方。",
-      "proposal": "每眼一条主泪柱，允许 0–3 滴散滴，必须在泪柱正下方。两侧飞溅或明显杂乱退回。可见的瞳孔和原虹膜颜色不能消失。",
-      "why": "先看左右主泪柱，再逐颗检查散滴。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797387162,
       "custom": null
     },
     {
@@ -602,54 +278,6 @@
       "custom": null
     },
     {
-      "key": "fear-rays",
-      "scope": "frightened",
-      "title": "害怕的眉眼、蓝泪与放射线",
-      "baseline": "眼角挂泪，头像两侧画空心水滴。",
-      "proposal": "紧张害怕。眉心抬高、眉尾下落，双眼睁大，保留瞳色，允许正常瞳孔。嘴角向下、短弧微张，不是咬牙或惊讶圆口。眼外角下方至上颊合计 1–2 颗独立小蓝泪，可与下眼睑分开，不画泪柱。两侧靠近太阳穴或耳侧，首选每侧约两笔、尖端向脸、外宽内窄、黑边白芯的短放射线。也接受黑色细颤线或实心短放射笔画。不能以竖直空心水滴、成排蓝水珠代替。保留白边、尺寸与无遮挡要求。",
-      "why": "主样是双侧空心短线和一滴蓝泪。带颤线或实心短线的两张签收图也是正例。区分脸上泪珠和脸外动势线。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797388498,
-      "custom": null
-    },
-    {
-      "key": "symbol-scale",
-      "scope": "expressions",
-      "title": "符号接近虹膜时的尺寸容差",
-      "baseline": "单个图案最大跨度不得超过虹膜。",
-      "proposal": "各类外围符号以单眼虹膜直径为目标。接近或稍大、没有抢脸且无遮挡可过，明显过大仍退回。逐个比较图案本身，不计白边。任何图案都不能压人物或互相遮挡。思考主云框同样比较，小泡要更小，逐个有白边。允许纯白边共边。",
-      "why": "多次选回稍大但不抢脸的版本。不要单凭略大就退回，仍核对显著超大和遮挡。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797388911,
-      "custom": null
-    },
-    {
-      "key": "happy-sparkles",
-      "scope": "happy",
-      "title": "开心闪星数量与四星例外",
-      "baseline": "目标 2–3 颗，1 颗清楚可过，超过 3 颗退回。",
-      "proposal": "开心以 2–3 颗为目标，1 颗且表意清楚仍可过。4 颗须全部小巧、分开且白边完整。5 颗及以上退回。",
-      "why": "允许紧凑清晰的四星版本，不能把例外套给得意。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797388911,
-      "custom": null
-    },
-    {
-      "key": "excited-sparkles",
-      "scope": "excited",
-      "title": "兴奋闪星数量与四星例外",
-      "baseline": "外围闪星限 2–3 颗。",
-      "proposal": "兴奋以 2–3 颗为目标。4 颗须全部小巧、分开且白边完整。少于 2 颗或超过 4 颗退回，眼内高光不计。",
-      "why": "允许四枚小巧的独立闪星，仍须检查眼内有无具象星形。",
-      "choice": "new",
-      "revision": 1,
-      "decided": 1797388911,
-      "custom": null
-    },
-    {
       "key": "lens-coverage",
       "scope": "expressions",
       "title": "双侧镜片与镜框",
@@ -659,6 +287,126 @@
       "choice": "new",
       "revision": 2,
       "decided": 1797388911,
+      "custom": null
+    },
+    {
+      "key": "dots",
+      "scope": "thinking",
+      "title": "思考气泡里的点",
+      "baseline": "可辨认的思考气泡或点即可。",
+      "proposal": "有云状思考框时，框内要有黑点。没有云框时允许用气泡。",
+      "why": "云框不能留空。气泡无需各自再加黑点。",
+      "choice": "new",
+      "revision": 2,
+      "decided": 1797575936,
+      "custom": null
+    },
+    {
+      "key": "irritation",
+      "scope": "upset",
+      "title": "烦躁的眼型、嘴宽与符号",
+      "baseline": "皱眉、半开眼和波浪嘴。头周围有扭曲的波浪形符号贴纸，眼角干爽。",
+      "proposal": "烦躁时皱眉。圆眼只压平上缘，下缘保留圆弧，虹膜自然延伸至下缘，不能把下半眼画成大片眼白。嘴是短小的波浪线。烦躁符号在头旁，白边完整。没有泪滴或泪痕。",
+      "why": "检查眼型、嘴形及头旁符号的白边和位置。",
+      "choice": "new",
+      "revision": 2,
+      "decided": 1797575936,
+      "custom": null
+    },
+    {
+      "key": "ec0f519644f38d98",
+      "scope": "confused",
+      "title": "困惑问号的完整性",
+      "baseline": "现行规则允许符号轻微移位，要求问号清晰且不挡五官，未明确禁止落在脸颊。",
+      "proposal": "困惑表情逐个检查问号的弯钩和圆点。允许与人物部分重合，完整白边可与主体共边。",
+      "why": "问号清晰，画面协调即可。",
+      "choice": "new",
+      "revision": 2,
+      "decided": 1797575936,
+      "custom": null
+    },
+    {
+      "key": "921c441afb500edf",
+      "scope": "thinking",
+      "title": "思考时侧转与收眉的组合容差",
+      "baseline": "要求保持正面头位，专注收眉，拒绝头肩歪斜及压眉怒视。",
+      "proposal": "思考时，双眼朝右上方云框、肩线水平，允许与本图程度相当的侧转微仰、收眉和短弧嘴下沉组合。明显头肩失衡、压眉瞪视或嘴角畸形回钩仍退回。",
+      "why": "原先因侧转倾斜、深收眉和嘴角下沉被拦截的图，在肩线水平、视线朝右上方云框且组合程度相当时可通过。",
+      "choice": "new",
+      "revision": 2,
+      "decided": 1797575936,
+      "custom": null
+    },
+    {
+      "key": "anger-upper-right",
+      "scope": "angry",
+      "title": "怒气符号颜色及位置",
+      "baseline": "怒气符号位于头旁。",
+      "proposal": "红黄怒气符号在画面头像右上方。不要头后爆炸背景。保留可见瞳孔。",
+      "why": "保留颜色和方位。",
+      "choice": "new",
+      "revision": 2,
+      "decided": 1797575936,
+      "custom": null
+    },
+    {
+      "key": "touched-four",
+      "scope": "emotionally_touched",
+      "title": "感动的泪光与外围符号",
+      "baseline": "爱心和星芒可以搭配。",
+      "proposal": "爱心和星芒保留完整白边。泪光限眼角，保留原瞳色和温柔微笑。",
+      "why": "区分感动与哭泣。",
+      "choice": "new",
+      "revision": 2,
+      "decided": 1797575936,
+      "custom": null
+    },
+    {
+      "key": "knot-shape",
+      "scope": "upset",
+      "title": "烦躁符号的位置和白边",
+      "baseline": "烦躁符号位于头旁。",
+      "proposal": "烦躁线团只检查头旁位置和完整白边。",
+      "why": "线团的画法自由。",
+      "choice": "new",
+      "revision": 2,
+      "decided": 1797575936,
+      "custom": null
+    },
+    {
+      "key": "tear-base",
+      "scope": "crying",
+      "title": "散泪相对位置",
+      "baseline": "散滴在泪柱下方。",
+      "proposal": "左右眼有主泪流，散滴可省略，有散滴时应在泪柱正下方。两侧飞溅或明显杂乱退回。可见的瞳孔和原虹膜颜色不能消失。",
+      "why": "核对主泪流和散滴的位置。",
+      "choice": "new",
+      "revision": 2,
+      "decided": 1797575936,
+      "custom": null
+    },
+    {
+      "key": "fear-rays",
+      "scope": "frightened",
+      "title": "害怕的眉眼与放射线",
+      "baseline": "有惊恐感，允许颤抖线。",
+      "proposal": "紧张害怕。眉心抬高、眉尾下落，双眼睁大，保留瞳色，允许正常瞳孔。嘴角向下、短弧微张，不是咬牙或惊讶圆口。眼泪可有可无。若有泪珠，可在眼外角下方至上颊，不画泪柱。两侧靠近太阳穴或耳侧，首选尖端向脸、外宽内窄、黑边白芯的短放射线。也接受黑色细颤线或实心短放射笔画。不能以竖直空心水滴、成排蓝水珠代替。保留白边。",
+      "why": "区分可选的脸上泪珠和脸外动势线。",
+      "choice": "new",
+      "revision": 2,
+      "decided": 1797575936,
+      "custom": null
+    },
+    {
+      "key": "symbol-scale",
+      "scope": "expressions",
+      "title": "符号与人物的构图",
+      "baseline": "符号与主体可共白边。",
+      "proposal": "所有表情均不限制符号大小和数量。允许符号与人物部分重合，整体协调、不杂乱即可。思考连接泡逐个有白边。允许与主体共白边。",
+      "why": "按整体协调性判断，保留白边和各表情的位置要求。",
+      "choice": "new",
+      "revision": 2,
+      "decided": 1797575936,
       "custom": null
     }
   ],
@@ -713,6 +461,6 @@
     }
   ],
   "stamp": "972b6c234a9f",
-  "review_digest": "e6be0f9b577b0e27cb421d42a2e4f53ad65f00bc3efa55524f31cbb3c60ca13c",
-  "checksum": "dbf195d843c56de39173ccabe65354a4969733c27bb6419a26c57baa36badb07"
+  "review_digest": "0df2248180a81809dbb8b4779fa7e1e38fc8a5dc840094ce995c429311703ddf",
+  "checksum": "6454bcf35938447d93530fd8604ea9dfb42df1bae6501c7719de1d41a9b0c63e"
 }

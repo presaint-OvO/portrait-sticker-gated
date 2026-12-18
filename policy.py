@@ -43,7 +43,7 @@ TOPICS = {
     "gaze": ("thinking","思考时的视线","专注正视加清晰思考气泡也可通过。",
              "允许两种思考动作。① 视线斜向上。② 正视、眉头微皱，同时右手托下巴或食指指嘴。第二种允许相应的自然手部动作。","仅正视加气泡不够。思考允许指定手势，其他表情的手部限制不变。"),
     "dots": ("thinking","思考气泡里的点","可辨认的思考气泡或点即可。",
-             "有大云状思考框时，框内要有 3–4 个黑点。没有大框时，允许约 3 个小气泡。","大云框不能留空。小气泡无需各自再加黑点。"),
+             "有云状思考框时，框内要有黑点。没有云框时允许用气泡。","云框不能留空。气泡无需各自再加黑点。"),
     "pupils": ("frightened","害怕时的瞳孔","以缩小的瞳孔作为惊恐特征之一。",
                "恐惧感清楚时允许正常大小的瞳孔，仍拒绝重复、错位等结构错误。",
                "睁大双眼但瞳孔未缩小的图也可以通过。"),
@@ -158,26 +158,32 @@ def learn(c,row,result,field):
         remember(c,row,field,result["lesson"])
 
 
-SUPERSEDED={
-    "symbol-scale":{"图案大小与间距","思考小气泡的尺寸上限","思考连接小泡的白边例外","飞吻爱心尺寸容差"},
-    "happy-sparkles":{"星星数量"},
-    "excited-sparkles":{"兴奋星芒数量限制"},
-    "fear-rays":{"害怕时眼角泪与两侧符号"},
-    "symbol-space":{"思考连接小泡的白边例外","飞吻爱心尺寸容差"},
-    "anger-upper-right":{"生气符号数量限制"},
-    "touched-four":{"感动外围符号限一至三个","感动下弯嘴、双滴泪与密集符号组合例外","感动含泪微笑与四心两星组合例外"},
+# Do not reimport obsolete symbol constraints from an existing desk. Keep its
+# decision history and any unrelated local rules intact.
+RETIRED = {
+    "787817d117948c1b", "bea62f9af09e8128", "8ba2a6664a1556d4", "af7238ffdaaa6289",
+    "596e09c992dd8734", "eebb425636c70f25", "4191f1b7106a9d1c", "c1cd237f3fe67358",
+    "1330b8dcb536ffa6", "90b1fcab86c5d3c5", "1450503a2aa79b93", "5284abb51d1ba34d",
+    "4be5621427a482a2", "436f7efb20c634b4", "symbol-space", "fear-drops",
+    "happy-sparkles", "excited-sparkles", "happy-quantity", "tired-quantity", "confused-quantity",
 }
+
+
+def retired(c):
+    # Older desks can have a second factory copy of the tear rule. Do not
+    # present it as an active policy or show it to the feedback agent.
+    if c.execute("""SELECT 1 FROM policies WHERE key='crying-streams' AND revision=1 AND choice='new'
+                  AND EXISTS(SELECT 1 FROM policies WHERE key='tear-base' AND choice IS NOT NULL)""").fetchone():
+        return RETIRED | {"crying-streams"}
+    return RETIRED
 
 
 def confirmed(c):
     rows=list(c.execute("""SELECT p.* FROM policies p LEFT JOIN choices h
                           ON p.key=h.policy AND p.revision=h.revision WHERE p.choice IS NOT NULL
                           ORDER BY p.decided,h.rowid,p.key"""))
-    # Older clean installs seeded a duplicate of the separately confirmed tear rule.
-    # Keep its history and any user edit, but omit the untouched factory copy.
-    if any(r["scope"]=="crying" and r["title"]=="哭泣表情散滴数量控制" for r in rows):
-        rows=[r for r in rows if not (r["key"]=="crying-streams" and r["revision"]==1 and r["choice"]=="new")]
-    return rows
+    hidden=retired(c)
+    return [r for r in rows if r["key"] not in hidden]
 
 
 def current(c,scopes):
@@ -188,21 +194,11 @@ def current(c,scopes):
             continue
         field={"old":"baseline","new":"proposal","custom":"custom"}[row["choice"]]
         item=dict(row,selected=row[field])
-        if row["key"]=="symbol-scale" and row["choice"]=="new":
-            for p in chosen:
-                if p["key"]=="anger-upper-right" and p["choice"]=="new":
-                    p["selected"]=p["selected"].replace("不大于虹膜，","尺寸按统一虹膜容差判断，")
         if row["key"]=="sparkle-tips" and not scopes.intersection({"happy","excited","proud","emotionally_touched"}):
             continue
-        if row["key"] in SUPERSEDED and row["choice"]!="old":
-            chosen=[p for p in chosen if p["title"] not in SUPERSEDED[row["key"]]]
         if row["scope"]=="crying" and row["title"]=="哭泣允许无散滴" and row["choice"]=="new":
             chosen=[p for p in chosen if not (p["scope"]=="crying" and
                     (p["key"]=="crying-streams" or p["title"]=="哭泣表情散滴数量控制"))]
-        if row["scope"]=="upset" and row["title"]=="烦躁符号改为缠绕思绪团" and row["choice"]=="new":
-            for p in chosen:
-                if p["key"]=="irritation" and p["choice"]=="new":
-                    p["selected"]=p["selected"].replace("头旁仅一条连续扭曲的波浪线贴纸，白边完整。","头旁仅一个符号，白边完整。")
         chosen.append(item)
     return chosen
 
@@ -218,7 +214,7 @@ def observations(c):
            for r in c.execute("""SELECT l.*, (SELECT json_group_array(policy) FROM
                (SELECT policy FROM examples WHERE job=l.job ORDER BY policy)) AS depends
                FROM lessons l JOIN jobs j ON l.job=j.id ORDER BY j.decided DESC,j.id DESC""")]
-    enabled={r[0] for r in c.execute("SELECT key FROM policies WHERE choice='new'")}
+    enabled={r[0] for r in c.execute("SELECT key FROM policies WHERE choice='new'")} - retired(c)
     seen=set()
     anchors=0
     for row in local+imported(c,"rulebook_lessons",[]):
@@ -243,14 +239,18 @@ def effective(c,neutral,kinds):
 
 
 def topics(c,kind):
+    hidden=retired(c)
     return [dict(r) for r in c.execute("""SELECT key,title,CASE WHEN choice='custom' THEN custom
              ELSE proposal END proposal,choice FROM policies WHERE scope=? OR
-             (scope='expressions' AND ?!='neutral')""",(kind,kind))]
+             (scope='expressions' AND ?!='neutral')""",(kind,kind)) if r["key"] not in hidden]
 
 
 def list_all(c):
+    hidden=retired(c)
     data=[]
     for row in c.execute("SELECT * FROM policies ORDER BY choice IS NOT NULL,decided DESC,key"):
+        if row["key"] in hidden:
+            continue
         examples=[dict(e) for e in c.execute("""SELECT id,pid,kind,rev FROM examples JOIN jobs ON job=id
                   WHERE policy=? ORDER BY decided DESC,id DESC""",(row["key"],))]
         data.append(dict(row,total=len(examples),examples=examples[:4]))

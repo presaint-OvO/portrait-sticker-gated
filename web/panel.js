@@ -54,7 +54,7 @@ function renderPolicies(){
   $('policyLink').hidden=!pending
   txt('policyLink',pending+' 项策略待选 ›')
   const r=state.rechecks
-  $('recheckMeter').innerHTML='<b>累计驳回 5 次才进多版复核</b><small>同一版只计一次。通过后正常验收。</small>'+
+  $('recheckMeter').innerHTML='<b>第 6 次驳回后由 Agent 择优，仍标注未通过</b><small>同一版只计一次。通过后正常验收。</small>'+
     (r?.total?'<div>存量复评　'+r.done+' / '+r.total+'</div><progress value="'+r.done+'" max="'+r.total+'"></progress><small>'+
     (r.active?r.active+' 张复评中 · ':'')+r.passed+' 张转待验收'+(r.blocked?' · '+r.blocked+' 张异常':'')+'</small>':'')
   const key=JSON.stringify(rows)
@@ -90,8 +90,9 @@ function panelList(){
   if(key!==caseKey){
     caseKey=key
     $('caseList').innerHTML=cases.map(x=>'<button class="caseItem '+(pickId===x.id?'chosen':'')+'" data-head="'+x.id+'">'+
-      '<img src="/thumb/'+x.id+'" loading="lazy" alt=""><span><b>'+esc(x.pid)+' · '+esc(labelOf(x))+'</b><small>'+countLabel(x)+' · '+x.rev+' 版</small></span></button>').join('')||emptyRow('暂无待复核组')
+      '<img src="/thumb/'+(x.best||x.id)+'" loading="lazy" alt=""><span><b>'+esc(x.pid)+' · '+esc(labelOf(x))+'</b><small>'+countLabel(x)+' · '+x.rev+' 版</small></span></button>').join('')||emptyRow('暂无待复核组')
   }
+  if(pickData&&cases.some(x=>x.id===pickId&&x.best&&!pickData.displayedBest)&&!resolving&&!pickVersion)return showCase(pickId)
   const learn=JSON.stringify(state.learning)
   if(learn!==learningKey){
     learningKey=learn
@@ -130,20 +131,22 @@ function showCase(id,learn=false,policies=false,criteria=false){
   const serial=++pickRequest
   $('caseMain').scrollTop=0
   if(criteria||learn||policies)return
-  $('caseGallery').innerHTML=emptyRow(item?'正在读取各版图片…':'没有待复核的图片。同一组累计被 Agent 驳回至少 5 次，且最新版仍被驳回时才进入这里。')
+  $('caseGallery').innerHTML=emptyRow(item?'正在读取各版图片…':'没有待复核的图片。同一组累计被 Agent 驳回至少 6 次，且最新版仍被驳回时才进入这里。')
   updatePick()
   if(!item)return
   api('/api/trail/'+item.id).then(d=>{
     if(serial!==pickRequest||page!=='cases')return
     if(!d.audits.some(x=>x.head===item.id&&!x.action))return refresh()
     pickData=d
+    pickData.displayedBest=item.best
     const head=d.versions.find(x=>x.id===item.id)
+    const best=d.versions.find(x=>x.id===item.best)
     const start=state.batch?d.versions.find(v=>v.origin==='recheck')?.rev:0
     const choices=d.versions.filter(v=>v.digest&&v.verdict&&v.rev>=(start||0))
     const cards=choices.reverse().map(v=>{
       const ai=v.verdict, fix=v.repair?.review?.fix||ai.fix
       const reason=v.reason||ai.evidence
-      const verdict=v.decision==='reject'?'人工退回':ai.verdict==='unsure'?'初审存疑':ai.verdict==='pass'?'初审通过':'评审退回'
+      const verdict=v.id===item.best?'最佳 · 未通过':v.decision==='reject'?'人工退回':ai.verdict==='unsure'?'初审存疑':ai.verdict==='pass'?'初审通过':'评审退回'
       return '<section class="choice" data-ver="'+v.id+'"><div class="cardTop"><b>V'+v.rev+(v.id===head.id?' · 最新':v.origin==='recheck'?' · 原签收图':'')+'</b><span class="tag '+(verdict==='初审通过'?'ok':verdict==='初审存疑'?'blue':'red')+'">'+verdict+'</span></div>'+
         '<button class="cardPic" data-zoom="/candidate/'+v.id+'" aria-label="放大 V'+v.rev+'"><img loading="lazy" src="/candidate/'+v.id+'" alt="候选 V'+v.rev+'"></button>'+
         '<button class="selectVersion" aria-pressed="false" data-select="'+v.id+'">选择 V'+v.rev+'</button>'+
@@ -153,7 +156,8 @@ function showCase(id,learn=false,policies=false,criteria=false){
     }).join('')
     const ref=(label,path)=>'<button class="caseRef" data-zoom="/'+path+'/'+head.id+'"><img src="/'+path+'/'+head.id+'" alt="'+label+'"><small>'+label+'</small></button>'
     $('caseGallery').innerHTML='<div class="caseIntro"><div>'+ref('原图','source')+(head.parent?ref('锚点','anchor'):'')+'</div><div><h1>'+esc(head.pid)+' · '+esc(labelOf(head))+'</h1>'+
-      '<p>'+countLabel(item)+' · '+choices.length+' 版 · 已暂停本组重绘</p><button class="openHistory" data-chain="'+head.id+'">逐版对照与提示词 ›</button></div></div>'+
+      '<p>'+countLabel(item)+' · '+choices.length+' 版 · 已暂停本组重绘</p>'+
+      (best?'<p><a href="/candidate/'+best.id+'" download="'+esc(head.pid+'-'+head.kind+'-v'+best.rev)+'-未通过.png">下载最佳 V'+best.rev+'（未通过）</a> · '+esc(item.evidence)+'</p>':'<p>未通过，等待 Agent 择优</p>')+'<button class="openHistory" data-chain="'+head.id+'">逐版对照与提示词 ›</button></div></div>'+
       '<div class="choices">'+cards+'</div>'
     updatePick()
   }).catch(e=>{if(serial===pickRequest)$('caseGallery').textContent=e.message})
@@ -259,10 +263,8 @@ async function drawCriteria(){
         const plan=r.plan
         const picked=plan.active.filter(a=>a.selected)
         const examples=[...new Set(Object.values(r.examples).flat())].sort((a,b)=>b-a).slice(0,5)
-        const bounds=plan.limits
-        const counts=bounds?(kind==='crying'?'每眼 1 条 · 散滴最多 '+plan.max_drops+' 滴':bounds[0]===bounds[1]?'符号 '+bounds[0]+' 个':'符号 '+bounds.join('–')+' 个'):''
         const section=(title,items)=>items.length?'<h3>'+title+'</h3><ul>'+items.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul>':''
-        return '<details class="block" name="focusKind" data-kind="'+kind+'" '+(top===kind?'open':'')+'><summary><b>'+esc(state.labels[kind])+'</b><span>'+counts+'</span><small>人工退回 '+r.returns+' 次</small></summary><p>'+esc(plan.inspect)+'</p>'+
+        return '<details class="block" name="focusKind" data-kind="'+kind+'" '+(top===kind?'open':'')+'><summary><b>'+esc(state.labels[kind])+'</b><small>人工退回 '+r.returns+' 次</small></summary><p>'+esc(plan.inspect)+'</p>'+
           section('已确认的规则',picked.map(a=>a.selected))+
           section('根据退回意见重点检查',plan.focus)+
           section('复盘时补充的观察条件',plan.active.filter(a=>!a.selected).map(a=>a.reason||a.relaxed))+

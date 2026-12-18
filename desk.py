@@ -36,8 +36,8 @@ def summary(store):
             return [dict(row) for row in c.execute(sql)]
         pending = rows("""SELECT id,pid,kind,rev,updated FROM jobs
                          WHERE state='pending' ORDER BY updated,id""")
-        panels = rows("""SELECT j.id,j.pid,j.kind,j.rev,p.cause,p.opened
-                       FROM panels p JOIN jobs j ON j.id=p.head
+        panels = rows("""SELECT j.id,j.pid,j.kind,j.rev,p.cause,p.opened,b.best,b.evidence
+                       FROM panels p JOIN jobs j ON j.id=p.head LEFT JOIN panel_picks b ON b.head=p.head
                        WHERE j.state='panel' AND p.action IS NULL ORDER BY p.opened,j.id""")
         for panel in panels:
             panel["failures"]=store.failures(c,panel)

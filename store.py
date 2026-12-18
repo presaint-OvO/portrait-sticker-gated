@@ -8,13 +8,14 @@ import sqlite3
 import subprocess
 import time
 
+import judge
 import policy
 import expressions
 import focus
 import rulebook
 from upgrades import legacy_upset, migrate_upset, refine_upset
 
-LIMIT = 5
+LIMIT = judge.REJECTION_LIMIT
 
 ROOT = Path(__file__).resolve().parent
 PROMPTS = ROOT / "prompts"
@@ -66,6 +67,9 @@ CREATE TABLE IF NOT EXISTS panels(
  head INTEGER PRIMARY KEY REFERENCES jobs(id), cause TEXT NOT NULL, opened INTEGER DEFAULT (unixepoch()),
  action TEXT, chosen INTEGER REFERENCES jobs(id), direction TEXT, decided INTEGER, previous TEXT,
  lesson TEXT, analysis TEXT, failures INTEGER DEFAULT 0, due INTEGER DEFAULT 0, error TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS panel_picks(
+ head INTEGER PRIMARY KEY REFERENCES panels(head) ON DELETE CASCADE,
+ best INTEGER NOT NULL REFERENCES jobs(id), evidence TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS single_approval ON jobs(pid,kind) WHERE state='approved';
 CREATE TABLE IF NOT EXISTS rechecks(
  id INTEGER PRIMARY KEY,job INTEGER REFERENCES jobs(id),source TEXT NOT NULL,
@@ -301,7 +305,7 @@ class Store:
         for key in expressions.concerns(r["kind"],row["reason"]):
             if key in expressions.SIGNED:
                 c.execute("""INSERT OR IGNORE INTO examples(job,policy) SELECT ?,key FROM policies
-                          WHERE key=? OR (?='crying-streams' AND scope='crying' AND title='哭泣表情散滴数量控制')""",
+                          WHERE key=? OR (?='crying-streams' AND key='tear-base')""",
                           (r["id"],key,key))
         self.refresh_unsigned(c,r["kind"])
 
