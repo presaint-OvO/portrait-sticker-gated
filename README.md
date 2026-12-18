@@ -1,6 +1,8 @@
 # 人像贴纸验收台 · 方法 1
 
-单图修复实验。每个输入和每个表情各自维护提示词版本。单图修改留在本机，通用评审规则随 Git 分发。
+本仓库负责调试人像贴纸评审 Agent，并通过 Git 向生成管线提供评审规则。每个输入和每个表情各自维护提示词版本，单图修复留在本机。
+
+**[接手的 Agent 请先读 START_HERE.md](START_HERE.md)**，了解当前进度、管线读取示例、错判排查、规则校准和发布步骤。
 
 [本机工作台](http://127.0.0.1:8791/) · [锚点基础规范](rules/anchor.md) · [表情基础规范](rules/expression.md) · [各表情执行规则](rules/emotions/) · [策略选择记录](rules/changelog.md) · [样本校准](CALIBRATION.md) · [单图渲染](RENDER.md)
 
